@@ -1,0 +1,20 @@
+{
+  "name": "TurboCircuit",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "TurboCircuit": { "$path": "src/ReplicatedStorage/TurboCircuit" }
+    },
+    "ServerScriptService": {
+      "TurboCircuit": { "$path": "src/ServerScriptService/TurboCircuit" }
+    },
+    "StarterPlayer": {
+      "StarterPlayerScripts": {
+        "RaceClient": { "$path": "src/StarterPlayer/StarterPlayerScripts/RaceClient" }
+      }
+    },
+    "Players": { "$properties": { "CharacterAutoLoads": false } },
+    "Lighting": { "$properties": { "Technology": "ShadowMap" } },
+    "Workspace": { "$properties": { "StreamingEnabled": false } }
+  }
+}

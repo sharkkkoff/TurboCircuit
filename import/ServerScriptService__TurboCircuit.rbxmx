@@ -1,0 +1,3113 @@
+<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
+<Item class="Folder" referent="RBX0000002C"><Properties><string name="Name">TurboCircuit</string></Properties><Item class="ModuleScript" referent="RBX00000027"><Properties><string name="Name">CircuitDecor</string><ProtectedString name="Source"><![CDATA[-- Habillage « circuit pro » des pistes de prairie : lignes blanches, vibreurs rouges/blancs dans les virages,
+-- glissières métalliques, et zone de départ premium (portique acier avec écran LED et feux, cases de grille,
+-- muret des stands avec banderoles, tribune couverte, bâtiment des stands). Marques fictives uniquement.
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Config = require(ReplicatedStorage:WaitForChild("TurboCircuit"):WaitForChild("Config"))
+
+local CircuitDecor = {}
+local S = Config.STUD
+local M = Enum.Material
+local H -- part, trackCf (fournis par MapBuilder)
+
+local WHITE = Color3.fromRGB(236, 236, 232)
+local RED = Color3.fromRGB(200, 36, 36)
+local STEEL = Color3.fromRGB(150, 156, 164)
+local DARK = Color3.fromRGB(34, 36, 40)
+local CONCRETE = Color3.fromRGB(176, 176, 172)
+local SPONSORS = { "VELOX", "NOVA OIL", "APEX TYRES", "TURBO CIRCUIT", "KESTREL", "ORBIT FUEL" }
+
+function CircuitDecor.init(helpers)
+	H = helpers
+end
+
+-- zones sans décor de bord (crevasses, jonctions des raccourcis)
+local function blocked(track, i)
+	for _, gp in ipairs(track.features.gaps) do
+		if i > gp.i0 - 6 and i < gp.i1 + 6 then
+			return true
+		end
+	end
+	for _, b in ipairs(track.branches) do
+		if math.abs(i - b.A) < 12 or math.abs(i - b.B) < 12 then
+			return true
+		end
+	end
+	return false
+end
+
+-- bande posée sur la piste entre deux index, enterrée pour ne jamais flotter au-dessus du terrain
+local function strip(parent, track, i, j, lat, width, top, color, mat)
+	local a = H.trackCf(track, i, lat, 0).Position
+	local b = H.trackCf(track, j % track.N, lat, 0).Position
+	local len = (b - a).Magnitude
+	if len < 0.1 or len > 40 then
+		return
+	end
+	local depth = 1.2
+	H.part(parent, Vector3.new(width, depth, len + 0.2), CFrame.lookAt((a + b) / 2, b) * CFrame.new(0, top - depth / 2, 0), color, mat or M.SmoothPlastic)
+end
+
+function CircuitDecor.markings(track, folder)
+	local f = Instance.new("Folder")
+	f.Name = "Marquages"
+	f.Parent = folder
+	local N = track.N
+	for i = 0, N - 1, 3 do
+		if not blocked(track, i) then
+			for _, s in ipairs({ -1, 1 }) do
+				strip(f, track, i, i + 3, s * (track.half - 11), 0.8, 0.2, WHITE)
+			end
+			-- route de montagne (Vallée) : ligne centrale jaune en pointillés
+			if track.def.deco == "pine" and (i // 3) % 2 == 0 then
+				strip(f, track, i, i + 3, 0, 0.7, 0.2, Color3.fromRGB(240, 190, 40))
+			end
+			-- vibreurs dans les virages, des deux côtés, alternés rouge/blanc
+			if track:bendAt(i, 8) > 0.13 then
+				for _, s in ipairs({ -1, 1 }) do
+					strip(f, track, i, i + 3, s * (track.half - 7), 2.4, 0.3, -- sur le bord de l'asphalte (dehors, l'herbe remonte)
+						 if (i // 3) % 2 == 0 then RED else WHITE)
+				end
+			end
+		end
+		if i % 300 == 0 then
+			task.wait()
+		end
+	end
+end
+
+-- glissières de sécurité (type Armco) : poteaux et lisse en acier
+function CircuitDecor.guardrails(track, folder)
+	local f = Instance.new("Folder")
+	f.Name = "Glissieres"
+	f.Parent = folder
+	local lat = track.half + Config.WALL - 6
+	for _, s in ipairs({ -1, 1 }) do
+		local prev
+		for i = 0, track.N - 1, 5 do
+			if blocked(track, i) then
+				prev = nil
+			else
+				local cf = H.trackCf(track, i, s * lat, 0)
+				H.part(f, Vector3.new(0.45, 3.4, 0.45), cf * CFrame.new(0, 1.2, 0), DARK, M.Metal)
+				if prev then
+					local a, b = prev.Position + Vector3.new(0, 2.2, 0), cf.Position + Vector3.new(0, 2.2, 0)
+					local len = (b - a).Magnitude
+					if len < 30 then
+						H.part(f, Vector3.new(0.3, 1.1, len + 0.3), CFrame.lookAt((a + b) / 2, b), STEEL, M.DiamondPlate)
+					end
+				end
+				prev = cf
+			end
+		end
+		task.wait()
+	end
+end
+
+local function sign(part, text, color, face)
+	local sg = Instance.new("SurfaceGui")
+	sg.Face = face or Enum.NormalId.Front
+	sg.LightInfluence = 0
+	sg.Brightness = 1.6
+	sg.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
+	sg.PixelsPerStud = 20
+	local t = Instance.new("TextLabel")
+	t.Size = UDim2.fromScale(1, 1)
+	t.BackgroundTransparency = 1
+	t.Text = text
+	t.Font = Enum.Font.GothamBlack
+	t.TextScaled = true
+	t.TextColor3 = color
+	t.Parent = sg
+	sg.Parent = part
+end
+
+-- portique de départ : deux tours en treillis, poutre treillis, écran LED et 5 feux rouges
+local function gantry(f, track)
+	local lat = track.half + 26
+	local hgt = 30
+	local towers = {}
+	for _, s in ipairs({ -1, 1 }) do
+		local base = H.trackCf(track, 0, s * lat, 0)
+		towers[s] = base
+		H.part(f, Vector3.new(6, 1, 6), base * CFrame.new(0, 0.3, 0), CONCRETE, M.Concrete)
+		for _, c in ipairs({ { -1.8, -1.8 }, { 1.8, -1.8 }, { -1.8, 1.8 }, { 1.8, 1.8 } }) do
+			H.part(f, Vector3.new(0.5, hgt, 0.5), base * CFrame.new(c[1], hgt / 2, c[2]), STEEL, M.Metal)
+		end
+		for y = 3, hgt - 3, 5 do
+			for _, z in ipairs({ -1.8, 1.8 }) do
+				H.part(f, Vector3.new(0.25, 0.25, 5.2), base * CFrame.new(0, y + 2.5, z) * CFrame.Angles(0, math.pi / 2, 0) * CFrame.Angles(0.76, 0, 0), STEEL, M.Metal)
+			end
+		end
+	end
+	local mid = H.trackCf(track, 0, 0, hgt)
+	local span = lat * 2 * S + 4
+	for _, y in ipairs({ -1.6, 1.6 }) do
+		for _, z in ipairs({ -1.6, 1.6 }) do
+			H.part(f, Vector3.new(span, 0.5, 0.5), mid * CFrame.new(0, y, z), STEEL, M.Metal)
+		end
+	end
+	for x = -span / 2 + 2, span / 2 - 2, 4 do
+		H.part(f, Vector3.new(0.25, 4.4, 0.25), mid * CFrame.new(x, 0, -1.6) * CFrame.Angles(0, 0, 0.75), STEEL, M.Metal)
+		H.part(f, Vector3.new(0.25, 4.4, 0.25), mid * CFrame.new(x, 0, 1.6) * CFrame.Angles(0, 0, -0.75), STEEL, M.Metal)
+	end
+	-- écran LED (deux faces)
+	local board = H.part(f, Vector3.new(span * 0.5, 6, 0.8), mid * CFrame.new(0, -5.6, 0), Color3.fromRGB(12, 12, 16), M.SmoothPlastic)
+	sign(board, "TURBO CIRCUIT", Color3.fromRGB(80, 200, 255), Enum.NormalId.Front)
+	sign(board, "TURBO CIRCUIT", Color3.fromRGB(80, 200, 255), Enum.NormalId.Back)
+	-- feux de départ
+	for k = -2, 2 do
+		local box = mid * CFrame.new(k * 3.2, -10.2, 0)
+		H.part(f, Vector3.new(2.6, 3.2, 1.2), box, DARK, M.Metal)
+		for _, y in ipairs({ 0.7, -0.7 }) do
+			-- face aux voitures de la grille (+Z) ; l'axe des cylindres est X
+			H.part(f, Vector3.new(0.4, 1.2, 1.2), box * CFrame.new(0, y, 0.65) * CFrame.Angles(0, math.pi / 2, 0), Color3.fromRGB(255, 40, 30), M.Neon, Enum.PartType.Cylinder)
+		end
+	end
+end
+
+-- cases de la grille de départ (mêmes positions que CarPhysics.placeOnGrid)
+local function gridBoxes(f, track)
+	for slot = 0, 7 do
+		local row = slot // 2
+		local side = if slot % 2 == 1 then 1 else -1
+		local i = (track.N - (6 + row * 7)) % track.N
+		local cf = H.trackCf(track, i, side * track.half * 0.42, 0)
+		H.part(f, Vector3.new(7, 1.2, 0.5), cf * CFrame.new(0, -0.4, -5), WHITE, M.SmoothPlastic)
+		H.part(f, Vector3.new(0.5, 1.2, 4), cf * CFrame.new(-side * 3.3, -0.4, -3.2), WHITE, M.SmoothPlastic)
+	end
+end
+
+-- élément répété le long de la ligne droite (de -span à +span index autour du départ)
+local function along(track, span, step, fn)
+	for k = -span, span, step do
+		fn((k + track.N) % track.N, k)
+	end
+end
+
+local function pitWall(f, track)
+	local lat = track.half + 12
+	along(track, 66, 6, function(i, k)
+		local a = H.trackCf(track, i, lat, 0).Position
+		local b = H.trackCf(track, (i + 6) % track.N, lat, 0).Position
+		local cf = CFrame.lookAt((a + b) / 2, b)
+		local len = (b - a).Magnitude + 0.3
+		H.part(f, Vector3.new(1.6, 4, len), cf * CFrame.new(0, 1.4, 0), CONCRETE, M.Concrete)
+		H.part(f, Vector3.new(0.2, 2.6, len), cf * CFrame.new(-0.9, 2, 0), WHITE, M.SmoothPlastic)
+		-- grillage au-dessus du muret
+		H.part(f, Vector3.new(0.1, 5, len), cf * CFrame.new(0, 5.9, 0), DARK, M.ForceField)
+		if (k // 6) % 2 == 0 then
+			local banner = H.part(f, Vector3.new(0.15, 2.2, len - 0.4), cf * CFrame.new(-0.92, 2, 0), Color3.fromRGB(20, 22, 30), M.SmoothPlastic)
+			sign(banner, SPONSORS[(k // 12) % #SPONSORS + 1], Color3.fromRGB(255, 205, 60), Enum.NormalId.Left)
+		end
+	end)
+end
+
+-- tribune couverte : gradins en béton, sièges colorés, poteaux et toit en tôle
+local function grandstand(f, track)
+	local lat = -(track.half + Config.WALL + 40)
+	along(track, 48, 8, function(i)
+		local a = H.trackCf(track, i, lat, 0)
+		local b = H.trackCf(track, (i + 8) % track.N, lat, 0)
+		local cf = CFrame.lookAt((a.Position + b.Position) / 2, b.Position)
+		local len = (b.Position - a.Position).Magnitude + 0.4
+		H.part(f, Vector3.new(34, 12, len), cf * CFrame.new(-17, -6, 0), CONCRETE, M.Concrete) -- fondation
+		for step = 0, 7 do
+			local x = -(step * 4 + 2)
+			H.part(f, Vector3.new(4, step * 2.2 + 1, len), cf * CFrame.new(x, (step * 2.2 + 1) / 2, 0), CONCRETE, M.Concrete)
+			H.part(f, Vector3.new(1.4, 0.9, len - 0.6), cf * CFrame.new(x + 1, step * 2.2 + 1.45, 0), Color3.fromRGB(30, 90, 190), M.SmoothPlastic)
+		end
+		for _, x in ipairs({ -1, -33 }) do
+			H.part(f, Vector3.new(0.8, 26, 0.8), cf * CFrame.new(x, 13, 0), STEEL, M.Metal)
+		end
+		H.part(f, Vector3.new(38, 0.6, len), cf * CFrame.new(-17, 26, 0) * CFrame.Angles(0, 0, -0.12), Color3.fromRGB(210, 214, 220), M.CorrodedMetal)
+	end)
+end
+
+-- bâtiment des stands : garages au rez-de-chaussée, étage vitré, toit-terrasse
+local function pitBuilding(f, track)
+	local lat = track.half + Config.WALL + 46
+	along(track, 54, 9, function(i, k)
+		local a = H.trackCf(track, i, lat, 0)
+		local b = H.trackCf(track, (i + 9) % track.N, lat, 0)
+		local cf = CFrame.lookAt((a.Position + b.Position) / 2, b.Position)
+		local len = (b.Position - a.Position).Magnitude + 0.4
+		H.part(f, Vector3.new(26, 12, len), cf * CFrame.new(13, -5, 0), CONCRETE, M.Concrete) -- fondation
+		H.part(f, Vector3.new(24, 10, len), cf * CFrame.new(13, 5, 0), Color3.fromRGB(226, 228, 230), M.Concrete)
+		H.part(f, Vector3.new(0.4, 7, len - 3), cf * CFrame.new(0.9, 4, 0), DARK, M.Metal) -- porte de garage
+		H.part(f, Vector3.new(22, 7, len), cf * CFrame.new(12, 13.5, 0), Color3.fromRGB(110, 150, 180), M.Glass).Transparency = 0.25
+		H.part(f, Vector3.new(27, 1, len), cf * CFrame.new(12.5, 17.5, 0), Color3.fromRGB(60, 62, 68), M.Metal)
+		local plate = H.part(f, Vector3.new(0.3, 2, len - 1), cf * CFrame.new(0.5, 9, 0), Color3.fromRGB(200, 30, 40), M.SmoothPlastic)
+		sign(plate, "STAND " .. tostring((k + 54) // 9 + 1), WHITE, Enum.NormalId.Left)
+	end)
+end
+
+function CircuitDecor.startZone(track, folder)
+	local f = Instance.new("Folder")
+	f.Name = "ZoneDepart"
+	f.Parent = folder
+	gantry(f, track)
+	gridBoxes(f, track)
+	pitWall(f, track)
+	grandstand(f, track)
+	pitBuilding(f, track)
+end
+
+return CircuitDecor
+]]></ProtectedString></Properties></Item>
+<Item class="ModuleScript" referent="RBX00000028"><Properties><string name="Name">DesertDecor</string><ProtectedString name="Source"><![CDATA[-- Décor du canyon (Désert Rouge), style désert stylisé : cactus saguaro, cactus tonneaux, figuiers de Barbarie,
+-- arbres du désert, buissons secs, rochers de toutes tailles, cheminées de fée, grotte façon mine (voûte
+-- rocheuse naturelle, cadres en bois, ampoules), arche de départ far west. Tous les modèles sont originaux.
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerStorage = game:GetService("ServerStorage")
+local TC = ReplicatedStorage:WaitForChild("TurboCircuit")
+local Config = require(TC.Config)
+
+local DesertDecor = {}
+
+local P = Config.PALETTE
+local S = Config.STUD
+local SP = Config.SPACING
+local M = Enum.Material
+local CYL = Enum.PartType.Cylinder
+
+local H -- fonctions communes fournies par MapBuilder : part, trackCf, sample, lantern, CG
+
+function DesertDecor.init(helpers)
+	H = helpers
+end
+
+local function pick(list, rng)
+	return list[rng:NextInteger(1, #list)]
+end
+
+-- forme ovale (bloc + maillage sphère : les boules de Roblox restent rondes)
+local function blob(parent, size, cf, color, mat)
+	local p = H.part(parent, size, cf, color, mat or M.SmoothPlastic)
+	local mesh = Instance.new("SpecialMesh")
+	mesh.MeshType = Enum.MeshType.Sphere
+	mesh.Parent = p
+	return p
+end
+
+-- cylindre vertical (l'axe des cylindres Roblox est X)
+local function vcyl(parent, height, d, base, color, mat)
+	return H.part(parent, Vector3.new(height, d, d), CFrame.new(base + Vector3.new(0, height / 2, 0)) * CFrame.Angles(0, 0, math.pi / 2), color, mat or M.SmoothPlastic, CYL)
+end
+
+local function ball(parent, d, pos, color, mat)
+	return H.part(parent, Vector3.new(d, d, d), CFrame.new(pos), color, mat or M.SmoothPlastic, Enum.PartType.Ball)
+end
+
+-- ------------------------------------------------------------------ kit 3D (Blender)
+-- ServerStorage.DesertKit : un groupe par modèle (Falaise1, Saguaro2…), MeshParts nommées par couleur.
+local kitTemplates = nil -- nom -> {model, size}
+local kitChecked = false
+
+-- clé de matériau d'une pièce de kit (début de son nom, la plus longue qui correspond)
+local function kitKey(name)
+	local n = string.lower(name)
+	local best = nil
+	for key in pairs(Config.KIT_COLORS) do
+		if string.sub(n, 1, #key) == key and (not best or #key > #best) then
+			best = key
+		end
+	end
+	return best
+end
+
+local function loadKit()
+	if kitChecked then
+		return kitTemplates
+	end
+	kitChecked = true
+	-- kits Blender : désert (canyon) et prairie (Azur, Vallée Sinueuse)
+	local children = {}
+	for _, n in ipairs({ "DesertKit", "desert_kit", "PrairieKit", "prairie_kit", "CityKit", "city_kit" }) do
+		local root = ServerStorage:FindFirstChild(n)
+		if root then
+			for _, c in ipairs(root:GetChildren()) do
+				table.insert(children, c)
+			end
+		end
+	end
+	if #children == 0 then
+		return nil
+	end
+	kitTemplates = {}
+	for _, child in ipairs(children) do
+		local m = child
+		if not child:IsA("Model") then
+			m = Instance.new("Model")
+			for _, c in ipairs(child:GetChildren()) do
+				c:Clone().Parent = m
+			end
+			if child:IsA("BasePart") then
+				child:Clone().Parent = m
+			end
+		else
+			m = child:Clone()
+		end
+		m.Name = child.Name
+		local n = 0
+		for _, d in ipairs(m:GetDescendants()) do
+			if d:IsA("BasePart") then
+				d.Anchored = true
+				d.CanCollide = false
+				d.CanQuery = false
+				d.CanTouch = false
+				local key = kitKey(d.Name)
+				d.Material = M[Config.KIT_MATERIAL[key or ""] or "SmoothPlastic"]
+				if key then
+					d.Color = Config.KIT_COLORS[key]
+				end
+				if d:IsA("MeshPart") then
+					d.TextureID = ""
+				end
+				n += 1
+			end
+		end
+		if n > 0 then
+			local cf, size = m:GetBoundingBox()
+			m.WorldPivot = CFrame.new(cf.Position - Vector3.new(0, size.Y / 2, 0))
+			kitTemplates[child.Name] = { model = m, size = size }
+		end
+	end
+	if next(kitTemplates) == nil then
+		kitTemplates = nil
+	end
+	return kitTemplates
+end
+
+-- falaises 3D du canyon disponibles (le relief en voxels s'adapte alors)
+function DesertDecor.hasKit()
+	return loadKit() ~= nil and kitTemplates.Falaise1 ~= nil
+end
+
+-- clone un modèle du kit, mis à l'échelle (hauteur ou plus grande dimension = target studs)
+local function kitClone(parent, name, cf, target, byMax)
+	local t = kitTemplates and kitTemplates[name]
+	if not t then
+		return nil
+	end
+	local dim = if byMax then math.max(t.size.X, t.size.Y, t.size.Z) else t.size.Y
+	local m = t.model:Clone()
+	m:ScaleTo(target / dim)
+	m:PivotTo(cf)
+	m.Parent = parent
+	return m, target / dim
+end
+
+-- variante au hasard parmi des noms ; renvoie false si le kit n'en contient aucun
+local function kitPlace(parent, names, pos, target, rng, byMax, angle)
+	if not kitTemplates then
+		return false
+	end
+	local list = {}
+	for _, n in ipairs(names) do
+		if kitTemplates[n] then
+			table.insert(list, n)
+		end
+	end
+	if #list == 0 then
+		return false
+	end
+	return (kitClone(parent, list[rng:NextInteger(1, #list)], CFrame.new(pos) * CFrame.Angles(0, angle or rng:NextNumber(0, math.pi * 2), 0), target, byMax))
+end
+
+-- utilisé aussi par MapBuilder (prairie, ville) ; renvoie le modèle posé, ou false s'il manque (décor en blocs)
+function DesertDecor.place(parent, names, pos, target, rng, byMax, angle)
+	loadKit()
+	return kitPlace(parent, names, pos, target, rng, byMax, angle)
+end
+
+local SAGUAROS = { "Saguaro1", "Saguaro2", "Saguaro3", "Saguaro4" }
+local ROCKS = { "Rocher1", "Rocher2", "Rocher3", "Dalle1" }
+
+-- ------------------------------------------------------------------ végétation
+function DesertDecor.saguaro(parent, pos, h, rng)
+	local m = Instance.new("Model")
+	m.Name = "Saguaro"
+	local col = pick(P.cactus, rng)
+	local d = math.max(1.4, h * 0.13)
+	vcyl(m, h - d / 2, d, pos, col)
+	ball(m, d, pos + Vector3.new(0, h - d / 2, 0), col)
+	local arms = rng:NextInteger(0, 3)
+	local a0 = rng:NextNumber(0, math.pi * 2)
+	for k = 1, arms do
+		local a = a0 + k * (math.pi * 2 / 3) + rng:NextNumber(-0.4, 0.4)
+		local dir = Vector3.new(math.cos(a), 0, math.sin(a))
+		local ad = d * rng:NextNumber(0.62, 0.8)
+		local y = h * rng:NextNumber(0.32, 0.58)
+		local L = d * rng:NextNumber(1.1, 1.7)
+		local elbow = pos + Vector3.new(0, y, 0) + dir * L
+		local mid = pos + Vector3.new(0, y, 0) + dir * (L / 2)
+		H.part(m, Vector3.new(L, ad, ad), CFrame.lookAt(mid, mid + dir) * CFrame.Angles(0, math.pi / 2, 0), col, M.SmoothPlastic, CYL)
+		ball(m, ad, elbow, col)
+		local up = h * rng:NextNumber(0.2, 0.36)
+		vcyl(m, up, ad, elbow, col)
+		ball(m, ad, elbow + Vector3.new(0, up, 0), col)
+	end
+	if rng:NextNumber() < 0.25 then
+		-- fleurs au sommet
+		for _ = 1, 3 do
+			ball(m, d * 0.3, pos + Vector3.new(rng:NextNumber(-0.3, 0.3) * d, h, rng:NextNumber(-0.3, 0.3) * d), Color3.fromRGB(255, 240, 200))
+		end
+	end
+	m.Parent = parent
+	return m
+end
+
+function DesertDecor.barrel(parent, pos, s, rng)
+	local col = pick(P.cactus, rng)
+	blob(parent, Vector3.new(s, s * 0.85, s), CFrame.new(pos + Vector3.new(0, s * 0.35, 0)), col)
+	if rng:NextNumber() < 0.5 then
+		local fl = pick({ Color3.fromRGB(255, 120, 150), Color3.fromRGB(255, 200, 70), Color3.fromRGB(255, 150, 60) }, rng)
+		ball(parent, s * 0.28, pos + Vector3.new(0, s * 0.78, 0), fl)
+	end
+end
+
+function DesertDecor.prickly(parent, pos, s, rng)
+	local col = pick(P.cactus, rng):Lerp(Color3.fromRGB(150, 190, 90), 0.25)
+	local pads = rng:NextInteger(3, 6)
+	for k = 1, pads do
+		local a = rng:NextNumber(0, math.pi * 2)
+		local y = s * (0.4 + (k - 1) * 0.45 * rng:NextNumber(0.6, 1))
+		local off = Vector3.new(math.cos(a), 0, math.sin(a)) * s * 0.35 * (k - 1) / pads
+		blob(parent, Vector3.new(s * 0.9, s * 1.1, s * 0.25), CFrame.new(pos + off + Vector3.new(0, y, 0)) * CFrame.Angles(0, a, rng:NextNumber(-0.5, 0.5)), col)
+	end
+end
+
+function DesertDecor.dryBush(parent, pos, s, rng)
+	local col = pick(P.dryBush, rng)
+	for _ = 1, rng:NextInteger(2, 4) do
+		local r = s * rng:NextNumber(0.6, 1)
+		blob(parent, Vector3.new(r * 2, r * 1.4, r * 2), CFrame.new(pos + Vector3.new(rng:NextNumber(-1, 1) * s, r * 0.5, rng:NextNumber(-1, 1) * s)), col:Lerp(Color3.new(1, 0.95, 0.8), rng:NextNumber(0, 0.15)))
+	end
+end
+
+-- arbre du désert : tronc tordu, houppier plat et large
+function DesertDecor.tree(parent, pos, s, rng)
+	local m = Instance.new("Model")
+	m.Name = "ArbreDesert"
+	local trunk = Color3.fromRGB(122, 92, 66)
+	local h1 = 6 * s
+	local tilt = rng:NextNumber(-0.25, 0.25)
+	local a = rng:NextNumber(0, math.pi * 2)
+	local c1 = CFrame.new(pos) * CFrame.Angles(0, a, 0) * CFrame.Angles(tilt, 0, 0)
+	H.part(m, Vector3.new(h1, 1.3 * s, 1.3 * s), c1 * CFrame.new(0, h1 / 2, 0) * CFrame.Angles(0, 0, math.pi / 2), trunk, M.Wood, CYL)
+	local top = (c1 * CFrame.new(0, h1, 0)).Position
+	local leaves = pick(P.desertLeaves, rng)
+	for k = 1, rng:NextInteger(2, 3) do
+		local ba = a + k * 2.1
+		local dir = Vector3.new(math.cos(ba), 0.8, math.sin(ba)).Unit
+		local L = 3.5 * s
+		local mid = top + dir * (L / 2)
+		H.part(m, Vector3.new(L, 0.8 * s, 0.8 * s), CFrame.lookAt(mid, mid + dir) * CFrame.Angles(0, math.pi / 2, 0), trunk, M.Wood, CYL)
+		local tip = top + dir * L
+		blob(m, Vector3.new(9 * s, 2.6 * s, 9 * s) * rng:NextNumber(0.8, 1.15), CFrame.new(tip + Vector3.new(0, 0.6 * s, 0)), leaves:Lerp(Color3.new(1, 1, 0.7), rng:NextNumber(0, 0.1)))
+	end
+	blob(m, Vector3.new(11 * s, 3 * s, 11 * s), CFrame.new(top + Vector3.new(0, 2 * s, 0)), leaves)
+	m.Parent = parent
+end
+
+function DesertDecor.deadTree(parent, pos, s, rng)
+	local col = Color3.fromRGB(150, 130, 112)
+	local h = 7 * s
+	vcyl(parent, h, 0.9 * s, pos, col, M.Wood)
+	for _ = 1, rng:NextInteger(2, 3) do
+		local a = rng:NextNumber(0, math.pi * 2)
+		local dir = Vector3.new(math.cos(a), rng:NextNumber(0.5, 1.2), math.sin(a)).Unit
+		local L = rng:NextNumber(2, 4) * s
+		local base = pos + Vector3.new(0, h * rng:NextNumber(0.5, 0.95), 0)
+		local mid = base + dir * (L / 2)
+		H.part(parent, Vector3.new(L, 0.5 * s, 0.5 * s), CFrame.lookAt(mid, mid + dir) * CFrame.Angles(0, math.pi / 2, 0), col, M.Wood, CYL)
+	end
+end
+
+-- ------------------------------------------------------------------ minéral
+function DesertDecor.boulder(parent, pos, s, rng)
+	local n = if s > 8 then rng:NextInteger(2, 4) else rng:NextInteger(1, 2)
+	for k = 1, n do
+		local sc = if k == 1 then s else s * rng:NextNumber(0.35, 0.6)
+		local off = if k == 1 then Vector3.zero else Vector3.new(rng:NextNumber(-0.7, 0.7) * s, 0, rng:NextNumber(-0.7, 0.7) * s)
+		local size = Vector3.new(sc * rng:NextNumber(1.1, 1.5), sc * rng:NextNumber(0.7, 1), sc * rng:NextNumber(1, 1.4))
+		blob(parent, size, CFrame.new(pos + off + Vector3.new(0, size.Y * 0.3, 0)) * CFrame.Angles(rng:NextNumber(-0.3, 0.3), rng:NextNumber(0, 6.3), rng:NextNumber(-0.3, 0.3)), pick(P.boulder, rng))
+	end
+end
+
+-- cheminée de fée : empilement de galets en strates, chapeau plus sombre
+function DesertDecor.hoodoo(parent, pos, s, rng)
+	local m = Instance.new("Model")
+	m.Name = "Cheminee"
+	local y = 0
+	local layers = rng:NextInteger(3, 5)
+	for k = 1, layers do
+		local w = s * (1.25 - k * 0.12) * rng:NextNumber(0.9, 1.1)
+		local hh = s * rng:NextNumber(0.7, 1.1)
+		local col = if k % 2 == 0 then P.limestone else P.sandstone
+		blob(m, Vector3.new(w, hh * 1.25, w * rng:NextNumber(0.85, 1.1)), CFrame.new(pos + Vector3.new(rng:NextNumber(-0.08, 0.08) * s, y + hh * 0.55, 0)), col:Lerp(Color3.new(0.6, 0.45, 0.35), rng:NextNumber(0, 0.15)))
+		y += hh * 0.9
+	end
+	blob(m, Vector3.new(s * 1.3, s * 0.45, s * 1.2), CFrame.new(pos + Vector3.new(0, y + s * 0.2, 0)) * CFrame.Angles(0, rng:NextNumber(0, 6), 0), P.rock)
+	m.Parent = parent
+end
+
+-- ------------------------------------------------------------------ répartition
+function DesertDecor.decorate(track, g, folder)
+	local f = Instance.new("Folder")
+	f.Name = "Decor"
+	f.Parent = folder
+	local rng = Random.new(track.index * 131)
+	local wall = Config.WALL
+	local cnt = { sag = 0, bar = 0, pri = 0, bush = 0, rock = 0, tree = 0, dead = 0, hoo = 0 }
+	local CG = H.CG
+	loadKit()
+	for iz = 2, g.nz - 3, 2 do
+		for ix = 2, g.nx - 3, 2 do
+			local k = iz * g.nx + ix + 1
+			local de = g.DE[k]
+			local gr = g.G[k]
+			if de > wall + 22 then
+				local x = g.wx0 + ix * CG + rng:NextNumber(-3, 3)
+				local z = g.wz0 + iz * CG + rng:NextNumber(-3, 3)
+				local h = H.sample(g, g.H, x, z)
+				local rel = h - g.RH[k]
+				local pos = Vector3.new(x, h - 0.4, z)
+				local r = rng:NextNumber()
+				if gr < 0.35 then
+					local forest = math.noise(x / 320, z / 320, 4.4) > 0.22
+					local top = rel > 30
+					local pS = if forest then 0.07 else 0.012
+					local pT = if top then 0.012 else 0.004
+					if r < pS then
+						if cnt.sag < 650 then
+							local hh = rng:NextNumber(9, 30)
+							if not kitPlace(f, SAGUAROS, pos, hh, rng) then
+								DesertDecor.saguaro(f, pos, hh, rng)
+							end
+							cnt.sag += 1
+						end
+					elseif r < pS + 0.008 then
+						if cnt.bar < 350 then
+							local ss = rng:NextNumber(2, 4.5)
+							if not kitPlace(f, { "Tonneau1", "Tonneau2" }, pos, ss, rng) then
+								DesertDecor.barrel(f, pos, ss, rng)
+							end
+							cnt.bar += 1
+						end
+					elseif r < pS + 0.016 then
+						if cnt.pri < 300 then
+							local ss = rng:NextNumber(2, 4)
+							if not kitPlace(f, { "Figuier1", "Figuier2" }, pos, ss * 1.6, rng) then
+								DesertDecor.prickly(f, pos, ss, rng)
+							end
+							cnt.pri += 1
+						end
+					elseif r < pS + 0.04 then
+						if cnt.bush < 600 then
+							local ss = rng:NextNumber(1.5, 3.5)
+							if not kitPlace(f, { "Buisson1", "Buisson2" }, pos, ss * 1.2, rng) then
+								DesertDecor.dryBush(f, pos, ss, rng)
+							end
+							cnt.bush += 1
+						end
+					elseif r < pS + 0.052 then
+						if cnt.rock < 500 then
+							local big = rng:NextNumber() < 0.15
+							local ss = if big then rng:NextNumber(14, 34) else rng:NextNumber(2, 9)
+							if not kitPlace(f, ROCKS, pos, ss * 1.3, rng, true) then
+								DesertDecor.boulder(f, pos, ss, rng)
+							end
+							cnt.rock += 1
+						end
+					elseif r < pS + 0.052 + pT then
+						if cnt.tree < 220 then
+							local ss = rng:NextNumber(0.9, 1.7)
+							if not kitPlace(f, { "Arbre1", "Arbre2" }, pos, ss * 10, rng) then
+								DesertDecor.tree(f, pos, ss, rng)
+							end
+							cnt.tree += 1
+						end
+					elseif r < pS + 0.054 + pT then
+						if cnt.dead < 80 then
+							local ss = rng:NextNumber(0.9, 1.6)
+							if not kitPlace(f, { "ArbreMort1" }, pos, ss * 8, rng) then
+								DesertDecor.deadTree(f, pos, ss, rng)
+							end
+							cnt.dead += 1
+						end
+					elseif r < pS + 0.0555 + pT and not top and de > wall + 150 then
+						if cnt.hoo < 60 then
+							local ss = rng:NextNumber(6, 14)
+							if not kitPlace(f, { "Cheminee1", "Cheminee2" }, pos, ss * 3.4, rng) then
+								DesertDecor.hoodoo(f, pos, ss, rng)
+							end
+							cnt.hoo += 1
+						end
+					end
+				elseif gr < 0.9 and r < 0.025 and cnt.rock < 500 then
+					-- éboulis au pied des falaises
+					local ss = rng:NextNumber(3, 16)
+					if not kitPlace(f, ROCKS, pos, ss * 1.3, rng, true) then
+						DesertDecor.boulder(f, pos, ss, rng)
+					end
+					cnt.rock += 1
+				end
+			end
+		end
+		if iz % 30 == 0 then
+			task.wait()
+		end
+	end
+	return cnt.sag + cnt.tree
+end
+
+-- ------------------------------------------------------------------ falaises 3D le long du canyon
+local CLIFFS = { "Falaise1", "Falaise2", "Falaise3", "Falaise4" }
+
+function DesertDecor.kitCliffs(track, g, folder)
+	if not loadKit() then
+		return 0
+	end
+	local f = Instance.new("Folder")
+	f.Name = "Falaises3D"
+	f.Parent = folder
+	local rng = Random.new(track.index * 6151)
+	local N = track.N
+	local lim = track.half + Config.WALL
+	local count = 0
+	local loops = 0
+	local function nearBranchEnds(i)
+		for _, b in ipairs(track.branches) do
+			if math.abs(i - b.A) < 45 or math.abs(i - b.B) < 45 then
+				return true
+			end
+		end
+		return false
+	end
+	-- un point (unités du circuit) est libre s'il est loin de la piste et des embranchements
+	local function clear(x, y, margin)
+		local _, nd = track:globalNearest(x, y)
+		if nd < lim + margin then
+			return false
+		end
+		local bi, _, bd = track:branchNear(x, y)
+		if bi and bd < track:bhalf(bi) + 60 then
+			return false
+		end
+		return true
+	end
+	for _, side in ipairs({ -1, 1 }) do
+		local i = 110
+		while i < N - 110 do
+			local name = CLIFFS[rng:NextInteger(1, #CLIFFS)]
+			local t = kitTemplates[name]
+			local placed = false
+			if t and not track:inBigCave(i) and not nearBranchEnds(i) then
+				local Hs = rng:NextNumber(110, 190) -- hauteur visée (studs)
+				local k = Hs / t.size.Y
+				local long = math.max(t.size.X, t.size.Z) * k
+				local deep = math.min(t.size.X, t.size.Z) * k
+				local lat = side * (lim + 12 + deep / 2 / S)
+				local x, y = track:pointAt(i, lat)
+				local a = track.ang[i]
+				local tx, ty = math.cos(a), math.sin(a)
+				local half = long / 2 / S * 0.85
+				local fx, fy = track:pointAt(i, side * (lim + 12))
+				if clear(x, y, 20) and clear(fx + tx * half, fy + ty * half, 4) and clear(fx - tx * half, fy - ty * half, 4) then
+					local pos = track:toWorld(x, y, track.hgt[i]) - Vector3.new(0, 5, 0)
+					local toTrack = Vector3.new(-math.sin(a), 0, math.cos(a)) * -side
+					local cf = CFrame.lookAt(pos, pos + toTrack)
+					if t.size.Z > t.size.X then
+						cf *= CFrame.Angles(0, math.pi / 2, 0)
+					end
+					kitClone(f, name, cf * CFrame.Angles(0, if rng:NextNumber() < 0.5 then 0 else math.pi, 0), Hs)
+					count += 1
+					placed = true
+					i += math.max(8, math.floor(long * 0.62 / (SP * S)))
+				end
+			end
+			if not placed then
+				i += 6
+			end
+			loops += 1
+			if loops % 30 == 0 then
+				task.wait()
+			end
+		end
+	end
+	-- buttes isolées dans le désert
+	local CG = H.CG
+	local buttes = 0
+	for _ = 1, 4000 do
+		if buttes >= 28 then
+			break
+		end
+		local ix, iz = rng:NextInteger(2, g.nx - 3), rng:NextInteger(2, g.nz - 3)
+		local kk = iz * g.nx + ix + 1
+		if g.DE[kk] > Config.WALL + 350 and g.G[kk] < 0.3 then
+			local x = g.wx0 + ix * CG
+			local z = g.wz0 + iz * CG
+			local hgt = H.sample(g, g.H, x, z)
+			if kitPlace(f, { "Butte1", "Butte2" }, Vector3.new(x, hgt - 3, z), rng:NextNumber(40, 120), rng) then
+				buttes += 1
+			end
+		end
+	end
+	return count
+end
+
+-- ------------------------------------------------------------------ falaises vertes (prairie)
+-- posées sur les pentes raides du relief (paliers), face vers le bas de la pente
+function DesertDecor.prairieCliffs(track, g, folder)
+	if not (loadKit() and kitTemplates.FalaiseVerte1) then
+		return 0
+	end
+	local f = Instance.new("Folder")
+	f.Name = "FalaisesVertes"
+	f.Parent = folder
+	local rng = Random.new(track.index * 811)
+	local CG = H.CG
+	local names = { "FalaiseVerte1", "FalaiseVerte2", "FalaiseVerte3" }
+	local count = 0
+	for iz = 3, g.nz - 4, 5 do
+		for ix = 3, g.nx - 4, 5 do
+			local k = iz * g.nx + ix + 1
+			if count < 420 and g.G[k] > 0.6 and g.DE[k] > Config.WALL + 60 and rng:NextNumber() < 0.75 then
+				local dx = g.H[k + 1] - g.H[k - 1]
+				local dz = g.H[k + g.nx] - g.H[k - g.nx]
+				local down = Vector3.new(-dx, 0, -dz)
+				if down.Magnitude > 0.01 then
+					local x = g.wx0 + ix * CG
+					local z = g.wz0 + iz * CG
+					local hLow = math.min(g.H[k + 1], g.H[k - 1], g.H[k + g.nx], g.H[k - g.nx])
+					local pos = Vector3.new(x, hLow - 2, z) + down.Unit * 6
+					kitClone(f, names[rng:NextInteger(1, #names)], CFrame.lookAt(pos, pos + down.Unit), rng:NextNumber(35, 70))
+					count += 1
+				end
+			end
+		end
+		task.wait()
+	end
+	return count
+end
+
+-- ------------------------------------------------------------------ grotte façon mine
+local function mineFrame(parent, cf, halfW, height, withLight)
+	local wood = Color3.fromRGB(110, 78, 50)
+	for _, s in ipairs({ -1, 1 }) do
+		H.part(parent, Vector3.new(2.6, height, 2.6), cf * CFrame.new(s * halfW, height / 2, 0), wood, M.WoodPlanks)
+		-- jambe de force en diagonale
+		local a = (cf * CFrame.new(s * halfW, height - 9, 0)).Position
+		local b = (cf * CFrame.new(s * (halfW - 9), height - 1, 0)).Position
+		H.part(parent, Vector3.new(1.4, 1.4, (b - a).Magnitude), CFrame.lookAt((a + b) / 2, b), wood, M.WoodPlanks)
+	end
+	H.part(parent, Vector3.new(halfW * 2 + 3, 2.8, 2.8), cf * CFrame.new(0, height, 0), wood, M.WoodPlanks)
+	-- guirlande d'ampoules sous la poutre
+	local n = math.max(3, math.floor(halfW / 14))
+	for k = -n, n do
+		local x = k * (halfW - 4) / n
+		local bulbPos = (cf * CFrame.new(x, height - 3.2, 0)).Position
+		H.part(parent, Vector3.new(0.15, 1.8, 0.15), CFrame.new(bulbPos + Vector3.new(0, 1.1, 0)), Color3.fromRGB(30, 26, 22), M.Metal)
+		local bulb = H.part(parent, Vector3.new(0.9, 0.9, 0.9), CFrame.new(bulbPos), Color3.fromRGB(255, 196, 110), M.Neon, Enum.PartType.Ball)
+		if withLight and k == 0 then
+			local l = Instance.new("PointLight")
+			l.Color = Color3.fromRGB(255, 180, 100)
+			l.Range = 60
+			l.Brightness = 1.6
+			l.Shadows = false
+			l.Parent = bulb
+		end
+	end
+	for _, s in ipairs({ -1, 1 }) do
+		H.lantern(parent, (cf * CFrame.new(s * (halfW - 2.5), height * 0.45, 1.8)).Position)
+	end
+end
+
+-- voûte naturelle : boules de roche qui se chevauchent (au lieu d'un bloc), stalactites
+local function vault(terrain, cf, w, ceil, rng)
+	local R = w * 0.3
+	for _, k in ipairs({ -1, 0, 1 }) do
+		local lift = if k == 0 then 0 else R * 0.55
+		local pos = cf * CFrame.new(k * w * 0.32 + rng:NextNumber(-6, 6), ceil + R + lift - (if k == 0 then 0 else 18) + rng:NextNumber(-3, 5), rng:NextNumber(-4, 4))
+		local mat = pick({ M.Sandstone, M.Sandstone, M.Sand }, rng) -- (Ground prend une teinte verdâtre en grand)
+		terrain:FillBall(pos.Position, R + rng:NextNumber(-5, 5), mat)
+	end
+	for _ = 1, 2 do
+		local pos = cf * CFrame.new(rng:NextNumber(-0.35, 0.35) * w, ceil + rng:NextNumber(-2, 3), rng:NextNumber(-8, 8))
+		terrain:FillBall(pos.Position, rng:NextNumber(4, 8), M.Sandstone)
+	end
+end
+
+-- toit de grotte avec le kit : une montagne en strates (butte) que la route traverse
+local function mountainRoof(parent, cf, w, ceil, rng)
+	if not kitTemplates then
+		return 0
+	end
+	local name = if rng:NextNumber() < 0.5 then "Butte1" else "Butte2"
+	local t = kitTemplates[name]
+	if not t then
+		return 0
+	end
+	local k = w * 1.1 / math.min(t.size.X, t.size.Z)
+	kitClone(parent, name, cf * CFrame.new(rng:NextNumber(-6, 6), ceil - 2, 0) * CFrame.Angles(0, rng:NextNumber(0, math.pi * 2), 0), t.size.Y * k)
+	return math.min(t.size.X, t.size.Z) * k -- empreinte (studs)
+end
+
+function DesertDecor.caves(track, folder)
+	local f = Instance.new("Folder")
+	f.Name = "Grottes"
+	f.Parent = folder
+	local terrain = workspace.Terrain
+	local rng = Random.new(track.index * 4242)
+	-- grande grotte sur le parcours principal
+	if track.cave_i0 >= 0 then
+		local w = (track.half + Config.WALL + 80) * 2 * S
+		local halfW = (track.half + Config.WALL - 8) * S
+		local n = 0
+		if loadKit() then
+			local i = track.cave_i0
+			while i <= track.cave_i1 do
+				local foot = mountainRoof(f, H.trackCf(track, i, 0, 0), w, 60, rng)
+				i += math.max(6, math.floor(foot * 0.5 / (SP * S)))
+			end
+		else
+			for i = track.cave_i0, track.cave_i1, 6 do
+				vault(terrain, H.trackCf(track, i, 0, 0), w, 60, rng)
+				n += 1
+				if n % 10 == 0 then
+					task.wait()
+				end
+			end
+		end
+		for i = track.cave_i0 + 8, track.cave_i1 - 8, 26 do
+			mineFrame(f, H.trackCf(track, i, 0, 0), halfW, 40, true)
+		end
+		-- rails, chariots et caisses le long d'une paroi
+		local railLat = track.half + Config.WALL - 22
+		for i = track.cave_i0, track.cave_i1 - 6, 6 do
+			local a = H.trackCf(track, i, railLat, 0.2).Position
+			local b = H.trackCf(track, i + 6, railLat, 0.2).Position
+			local mid = CFrame.lookAt((a + b) / 2, b)
+			local len = (b - a).Magnitude + 0.3
+			for _, s in ipairs({ -1.6, 1.6 }) do
+				H.part(f, Vector3.new(0.35, 0.4, len), mid * CFrame.new(s, 0.5, 0), Color3.fromRGB(90, 86, 84), M.Metal)
+			end
+			H.part(f, Vector3.new(4.6, 0.4, 0.9), mid * CFrame.new(0, 0.15, 0), Color3.fromRGB(96, 70, 46), M.Wood)
+			if rng:NextNumber() < 0.08 then
+				local cart = mid * CFrame.new(0, 2.2, 0)
+				H.part(f, Vector3.new(4.4, 2.6, 6), cart, Color3.fromRGB(110, 84, 60), M.WoodPlanks)
+				blob(f, Vector3.new(3.6, 1.6, 5), cart * CFrame.new(0, 1.5, 0), Color3.fromRGB(210, 170, 90))
+			elseif rng:NextNumber() < 0.08 then
+				H.part(f, Vector3.new(3, 3, 3), H.trackCf(track, i, railLat + 10, 1.5) * CFrame.Angles(0, rng:NextNumber(0, 1), 0), Color3.fromRGB(150, 110, 70), M.WoodPlanks)
+			end
+		end
+	end
+	-- grotte-raccourci
+	for _, b in ipairs(track.branches) do
+		if b.kind == "cave" then
+			local w = (b.half + 110) * 2 * S
+			local k = 7
+			while k < b.n - 7 do
+				local pos = track:toWorld(b.px[k], b.py[k], b.h[k])
+				local a = b.ang[k]
+				local cf = CFrame.lookAt(pos, pos + Vector3.new(math.cos(a), 0, math.sin(a)))
+				if loadKit() then
+					local foot = mountainRoof(f, cf, w, 46, rng)
+					k += math.max(6, math.floor(foot * 0.5 / (SP * S)))
+				else
+					vault(terrain, cf, w, 46, rng)
+					k += 6
+				end
+			end
+			for k = 12, b.n - 12, 20 do
+				local pos = track:toWorld(b.px[k], b.py[k], b.h[k])
+				local a = b.ang[k]
+				mineFrame(f, CFrame.lookAt(pos, pos + Vector3.new(math.cos(a), 0, math.sin(a))), (b.half + 12) * S, 30, true)
+			end
+			task.wait()
+		end
+	end
+end
+
+-- ------------------------------------------------------------------ arche de départ far west
+local function wagonWheel(parent, cf, r)
+	local wood = Color3.fromRGB(96, 66, 42)
+	H.part(parent, Vector3.new(0.8, r * 2, r * 2), cf, wood, M.Wood, CYL)
+	H.part(parent, Vector3.new(1, r * 2 - 1.6, r * 2 - 1.6), cf, Color3.fromRGB(150, 112, 74), M.Wood, CYL)
+	for k = 0, 5 do
+		H.part(parent, Vector3.new(1.1, r * 1.8, 0.45), cf * CFrame.Angles(k * math.pi / 6, 0, 0), wood, M.Wood)
+	end
+	H.part(parent, Vector3.new(1.3, 1.4, 1.4), cf, Color3.fromRGB(60, 50, 44), M.Metal, CYL)
+end
+
+function DesertDecor.startArch(track, f)
+	local logCol = Color3.fromRGB(128, 88, 56)
+	local dark = Color3.fromRGB(86, 58, 36)
+	local lat = track.half + 34
+	local height = 36
+	local towers = {}
+	for _, s in ipairs({ -1, 1 }) do
+		local base = H.trackCf(track, 0, s * lat, 0)
+		towers[s] = base
+		-- deux rondins par côté, entretoises en X
+		for _, z in ipairs({ -3.5, 3.5 }) do
+			H.part(f, Vector3.new(height, 3.4, 3.4), base * CFrame.new(0, height / 2, z) * CFrame.Angles(0, 0, math.pi / 2), logCol, M.Wood, CYL)
+			H.part(f, Vector3.new(1.2, 4.2, 4.2), base * CFrame.new(0, height + 0.4, z) * CFrame.Angles(0, 0, math.pi / 2), dark, M.Wood, CYL)
+		end
+		for _, y in ipairs({ 8, 20 }) do
+			H.part(f, Vector3.new(1.4, 1.4, 10.5), base * CFrame.new(0, y, 0) * CFrame.Angles(0.75, 0, 0), dark, M.WoodPlanks)
+			H.part(f, Vector3.new(1.4, 1.4, 10.5), base * CFrame.new(0, y, 0) * CFrame.Angles(-0.75, 0, 0), dark, M.WoodPlanks)
+		end
+		-- roue de chariot, lanterne, tonneaux et botte de foin au pied
+		wagonWheel(f, base * CFrame.new(-s * 2.3, height - 6, 0) * CFrame.Angles(0, math.pi / 2, 0), 4.5)
+		H.lantern(f, (base * CFrame.new(-s * 2.6, height - 13, 0)).Position)
+		for k = 0, 1 do
+			H.part(f, Vector3.new(4.2, 3.4, 3.4), base * CFrame.new(s * 6, 2.1, -6 + k * 4) * CFrame.Angles(0, 0, math.pi / 2), Color3.fromRGB(140, 96, 58), M.WoodPlanks, CYL)
+		end
+		H.part(f, Vector3.new(5, 3.2, 3.6), base * CFrame.new(s * 6, 1.6, 6), Color3.fromRGB(222, 188, 100), M.Fabric)
+		DesertDecor.saguaro(f, (base * CFrame.new(s * 14, 0, 4)).Position, 14, Random.new(7 + s))
+	end
+	-- poutres transversales en rondins
+	local a, b = towers[-1], towers[1]
+	for _, y in ipairs({ height - 2, height + 2.6 }) do
+		local p1 = (a * CFrame.new(0, y, 0)).Position
+		local p2 = (b * CFrame.new(0, y, 0)).Position
+		local len = (p2 - p1).Magnitude + 8
+		H.part(f, Vector3.new(len, 2.8, 2.8), CFrame.lookAt((p1 + p2) / 2, p2) * CFrame.Angles(0, math.pi / 2, 0), logCol, M.Wood, CYL)
+	end
+	-- enseigne en planches suspendue par des chaînes
+	local mid = H.trackCf(track, 0, 0, height - 10)
+	local span = lat * 2 * S * 0.55
+	for k = -1, 1 do
+		local board = H.part(f, Vector3.new(span + k * 1.5, 2.6, 0.9), mid * CFrame.new(k * 0.6, k * 2.5, 0) * CFrame.Angles(0, 0, k * 0.012), Color3.fromRGB(150 - k * 12, 104 - k * 8, 64), M.WoodPlanks)
+		board.Name = "Planche"
+	end
+	local sign = H.part(f, Vector3.new(span - 2, 7, 0.4), mid * CFrame.new(0, 0, 0), Color3.fromRGB(140, 96, 60), M.WoodPlanks)
+	sign.Transparency = 1
+	for _, face in ipairs({ Enum.NormalId.Front, Enum.NormalId.Back }) do
+		local sg = Instance.new("SurfaceGui")
+		sg.Face = face
+		sg.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
+		sg.PixelsPerStud = 20
+		local t = Instance.new("TextLabel")
+		t.Size = UDim2.fromScale(1, 1)
+		t.BackgroundTransparency = 1
+		t.Text = "TURBO CIRCUIT"
+		t.Font = Enum.Font.Antique
+		t.TextScaled = true
+		t.TextColor3 = Color3.fromRGB(255, 236, 190)
+		t.TextStrokeColor3 = Color3.fromRGB(60, 34, 18)
+		t.TextStrokeTransparency = 0
+		t.Parent = sg
+		sg.Parent = sign
+	end
+	for _, s in ipairs({ -1, 1 }) do
+		local top = (mid * CFrame.new(s * span * 0.42, 9.5, 0)).Position
+		local bot = (mid * CFrame.new(s * span * 0.42, 3.8, 0)).Position
+		H.part(f, Vector3.new(0.35, (top - bot).Magnitude, 0.35), CFrame.new((top + bot) / 2), Color3.fromRGB(50, 46, 42), M.Metal)
+	end
+	-- crâne stylisé au centre de la poutre (forme géométrique simple)
+	local skull = (mid * CFrame.new(0, 13.5, -1.8)).Position
+	blob(f, Vector3.new(3, 2.6, 2.2), CFrame.new(skull), Color3.fromRGB(240, 232, 214))
+	for _, s in ipairs({ -1, 1 }) do
+		-- cornes : cylindres orientés vers l'extérieur et un peu relevés
+		local dir = (mid.RightVector * s + Vector3.new(0, 0.45, 0)).Unit
+		local c = skull + Vector3.new(0, 0.6, 0) + dir * 2.4
+		H.part(f, Vector3.new(4, 0.8, 0.8), CFrame.lookAt(c, c + dir) * CFrame.Angles(0, math.pi / 2, 0), Color3.fromRGB(236, 226, 200), M.SmoothPlastic, CYL)
+	end
+end
+
+return DesertDecor
+]]></ProtectedString></Properties></Item>
+<Item class="ModuleScript" referent="RBX00000029"><Properties><string name="Name">MapBuilder</string><ProtectedString name="Source"><![CDATA[-- Construction des circuits dans le moteur Roblox, style des images de référence :
+-- terrain lisse, herbe vive avec taches de terre, chemins de sable, falaises de grès en paliers avec
+-- sommets herbeux, arbres ronds, clôtures en bois et montgolfières rayées (designs originaux).
+--
+-- À lancer UNE FOIS dans Studio (barre de commande, en mode édition) puis enregistrer la place :
+--   require(game.ServerScriptService.TurboCircuit.MapBuilder).buildAll()
+-- Sinon le serveur construit automatiquement un circuit manquant au lancement (plus lent).
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Lighting = game:GetService("Lighting")
+
+local TC = ReplicatedStorage:WaitForChild("TurboCircuit")
+local Config = require(TC:WaitForChild("Config"))
+local Track = require(TC:WaitForChild("Track"))
+
+local MapBuilder = {}
+MapBuilder.VERSION = 7 -- à augmenter quand le relief change (les circuits enregistrés sont reconstruits)
+
+local DesertDecor = require(script.Parent:WaitForChild("DesertDecor"))
+local CircuitDecor = require(script.Parent:WaitForChild("CircuitDecor"))
+
+local S = Config.STUD
+local P = Config.PALETTE
+local SP = Config.SPACING
+local CG = 8 -- pas de la grille de relief (studs)
+local CHUNK = 32 -- colonnes de voxels (4 studs) par bloc d'écriture
+local MARGIN = 1100 -- marge autour du circuit (unités)
+
+local M = Enum.Material
+
+local function smooth(t)
+	t = math.clamp(t, 0, 1)
+	return t * t * (3 - 2 * t)
+end
+
+local function lerp(a, b, t)
+	return a + (b - a) * t
+end
+
+-- paliers : marches plates séparées par des falaises raides (strates de grès)
+local function terrace(h, k)
+	local f = h / k
+	local fl = math.floor(f)
+	return (fl + smooth(((f - fl) - 0.62) / 0.38)) * k
+end
+
+local function yieldEvery(counter, n)
+	if counter % n == 0 then
+		task.wait()
+	end
+end
+
+local function folderFor(index)
+	local maps = workspace:FindFirstChild("TurboMaps")
+	if not maps then
+		maps = Instance.new("Folder")
+		maps.Name = "TurboMaps"
+		maps.Parent = workspace
+	end
+	return maps, maps:FindFirstChild("Track" .. index)
+end
+
+function MapBuilder.isBuilt(index)
+	local _, f = folderFor(index)
+	return f ~= nil and f:GetAttribute("Built") == true and f:GetAttribute("Version") == MapBuilder.VERSION
+end
+
+-- ------------------------------------------------------------------ ambiance
+function MapBuilder.setupLook()
+	local terrain = workspace.Terrain
+	terrain:SetMaterialColor(M.Grass, P.grass)
+	terrain:SetMaterialColor(M.LeafyGrass, P.grassDark)
+	terrain:SetMaterialColor(M.Sand, P.sand)
+	terrain:SetMaterialColor(M.Ground, P.ground)
+	terrain:SetMaterialColor(M.Sandstone, P.sandstone)
+	terrain:SetMaterialColor(M.Rock, P.rock)
+	terrain:SetMaterialColor(M.Limestone, P.limestone)
+	terrain:SetMaterialColor(M.Slate, Color3.fromRGB(150, 140, 130))
+	terrain:SetMaterialColor(M.Salt, Color3.fromRGB(238, 204, 164))
+	terrain:SetMaterialColor(M.Mud, Color3.fromRGB(190, 128, 90))
+	terrain:SetMaterialColor(M.Asphalt, P.asphalt)
+	terrain:SetMaterialColor(M.Pavement, P.pavement)
+	terrain:SetMaterialColor(M.Concrete, P.concrete)
+	-- brins d'herbe animés (modifiable seulement depuis Studio : sinon on ignore)
+	pcall(function()
+		terrain.Decoration = true
+	end)
+	local clouds = terrain:FindFirstChildOfClass("Clouds") or Instance.new("Clouds")
+	clouds.Cover = 0.5
+	clouds.Density = 0.7
+	clouds.Color = Color3.new(1, 1, 1)
+	clouds.Parent = terrain
+end
+
+function MapBuilder.applyLighting(style)
+	Lighting.ExposureCompensation = 0
+	Lighting.ClockTime = 14.3
+	Lighting.GeographicLatitude = 35
+	Lighting.Brightness = 2.8
+	Lighting.Ambient = Color3.fromRGB(105, 105, 118)
+	Lighting.OutdoorAmbient = Color3.fromRGB(150, 150, 165)
+	Lighting.EnvironmentDiffuseScale = 1
+	Lighting.EnvironmentSpecularScale = 0.5
+	Lighting.GlobalShadows = true
+	Lighting.ShadowSoftness = 0.35
+	local function get(class)
+		local o = Lighting:FindFirstChildOfClass(class)
+		if not o then
+			o = Instance.new(class)
+			o.Parent = Lighting
+		end
+		return o
+	end
+	local atm = get("Atmosphere")
+	atm.Density = if style == "canyon" then 0.3 else 0.26
+	atm.Offset = 0.2
+	atm.Color = if style == "canyon" then Color3.fromRGB(235, 214, 190) else Color3.fromRGB(205, 222, 240)
+	atm.Decay = Color3.fromRGB(110, 140, 185)
+	atm.Glare = 0.25
+	atm.Haze = 1.1
+	local cc = get("ColorCorrectionEffect")
+	cc.Saturation = 0.2
+	cc.Contrast = 0.06
+	cc.Brightness = 0.02
+	cc.TintColor = Color3.new(1, 1, 1)
+	local bloom = get("BloomEffect")
+	bloom.Intensity = 0.45
+	bloom.Size = 24
+	bloom.Threshold = 1.6
+	local rays = get("SunRaysEffect")
+	rays.Intensity = 0.05
+	rays.Spread = 0.6
+	get("Sky")
+	local dof = get("DepthOfFieldEffect")
+	dof.FarIntensity = 0.12
+	dof.FocusDistance = 80
+	dof.InFocusRadius = 120
+	dof.NearIntensity = 0
+	if style == "prairie" or style == "coucher" then
+		-- fin d'après-midi : soleil bas et doré, ombres longues, léger voile
+		Lighting.ClockTime = 17.1
+		Lighting.GeographicLatitude = 42
+		Lighting.Brightness = 3.2
+		Lighting.Ambient = Color3.fromRGB(96, 88, 84)
+		Lighting.OutdoorAmbient = Color3.fromRGB(150, 136, 126)
+		Lighting.EnvironmentSpecularScale = 1
+		Lighting.ShadowSoftness = 0.25
+		atm.Density = 0.32
+		atm.Offset = 0.12
+		atm.Color = Color3.fromRGB(255, 214, 176)
+		atm.Decay = Color3.fromRGB(214, 150, 112)
+		atm.Glare = 0.45
+		atm.Haze = 1.6
+		cc.Saturation = 0.12
+		cc.Contrast = 0.14
+		cc.Brightness = 0
+		cc.TintColor = Color3.fromRGB(255, 240, 224)
+		bloom.Intensity = 0.7
+		bloom.Size = 30
+		bloom.Threshold = 1.3
+		rays.Intensity = 0.13
+		rays.Spread = 0.8
+		if style == "coucher" then
+			-- route de montagne au coucher du soleil : soleil rasant, voile orangé, contre-jour
+			Lighting.ClockTime = 17.5
+			Lighting.Brightness = 3.4
+			Lighting.ExposureCompensation = 0.25
+			atm.Color = Color3.fromRGB(255, 190, 140)
+			atm.Decay = Color3.fromRGB(200, 110, 90)
+			atm.Density = 0.36
+			atm.Glare = 0.8
+			cc.TintColor = Color3.fromRGB(255, 226, 200)
+			rays.Intensity = 0.22
+		end
+	elseif style == "canyon" then
+		-- désert : lumière chaude, pas de teinte bleue dans les ombres
+		Lighting.ClockTime = 15
+		Lighting.Ambient = Color3.fromRGB(128, 108, 92)
+		Lighting.OutdoorAmbient = Color3.fromRGB(176, 150, 128)
+		atm.Decay = Color3.fromRGB(196, 150, 116)
+		atm.Color = Color3.fromRGB(240, 214, 184)
+		atm.Density = 0.24
+		cc.TintColor = Color3.fromRGB(255, 244, 228)
+		cc.Saturation = 0.28
+	elseif style == "city" then
+		-- Port Néon : nuit bleu marine, ambiance neutre et sombre pour que néons et enseignes éclairent la rue
+		Lighting.ClockTime = 0.3
+		Lighting.Brightness = 1.8
+		Lighting.Ambient = Color3.fromRGB(64, 68, 90)
+		Lighting.OutdoorAmbient = Color3.fromRGB(92, 98, 126)
+		Lighting.EnvironmentSpecularScale = 1
+		Lighting.ShadowSoftness = 0.5
+		atm.Density = 0.34
+		atm.Offset = 0.05
+		atm.Color = Color3.fromRGB(40, 44, 70)
+		atm.Decay = Color3.fromRGB(30, 24, 60)
+		atm.Glare = 0
+		atm.Haze = 2.2
+		cc.Saturation = 0.15
+		cc.Contrast = 0.2
+		cc.TintColor = Color3.fromRGB(232, 236, 255)
+		bloom.Intensity = 1.3
+		bloom.Size = 32
+		bloom.Threshold = 0.9
+		rays.Intensity = 0
+	end
+end
+
+-- ------------------------------------------------------------------ relief
+-- Grille grossière (8 studs) : distance au circuit (par "tampon" autour de chaque point), puis hauteur.
+local function buildGrid(track, log)
+	local O = track.origin
+	local wx0 = math.floor((O.X + (track.minx - MARGIN) * S) / 32) * 32
+	local wz0 = math.floor((O.Z + (track.miny - MARGIN) * S) / 32) * 32
+	local wx1 = math.ceil((O.X + (track.maxx + MARGIN) * S) / 32) * 32
+	local wz1 = math.ceil((O.Z + (track.maxy + MARGIN) * S) / 32) * 32
+	local nx = (wx1 - wx0) // CG + 1
+	local nz = (wz1 - wz0) // CG + 1
+	local cnt = nx * nz
+	local ux, uz = {}, {}
+	for ix = 0, nx - 1 do
+		ux[ix] = (wx0 + ix * CG - O.X) / S
+	end
+	for iz = 0, nz - 1 do
+		uz[iz] = (wz0 + iz * CG - O.Z) / S
+	end
+	local canyon = track.style == "canyon"
+	local R = 1000
+	local Rc = math.ceil(R * S / CG)
+	local bestD = table.create(cnt, R * R)
+	local bestI = table.create(cnt, -1)
+	local px, py = track.px, track.py
+	for i = 0, track.N - 1, 2 do
+		local cx = math.floor((O.X + px[i] * S - wx0) / CG + 0.5)
+		local cz = math.floor((O.Z + py[i] * S - wz0) / CG + 0.5)
+		local x, y = px[i], py[i]
+		for iz = math.max(0, cz - Rc), math.min(nz - 1, cz + Rc) do
+			local dz = uz[iz] - y
+			local dz2 = dz * dz
+			local row = iz * nx + 1
+			for ix = math.max(0, cx - Rc), math.min(nx - 1, cx + Rc) do
+				local dx = ux[ix] - x
+				local d2 = dx * dx + dz2
+				local k = row + ix
+				if d2 < bestD[k] then
+					bestD[k] = d2
+					bestI[k] = i
+				end
+			end
+		end
+		yieldEvery(i, 120)
+	end
+	-- embranchements
+	local Rb = 520
+	local Rbc = math.ceil(Rb * S / CG)
+	local bD = table.create(cnt, Rb * Rb)
+	local bB = table.create(cnt, 0)
+	local bK = table.create(cnt, 0)
+	for bi, b in ipairs(track.branches) do
+		for k = 0, b.n - 1 do
+			local cx = math.floor((O.X + b.px[k] * S - wx0) / CG + 0.5)
+			local cz = math.floor((O.Z + b.py[k] * S - wz0) / CG + 0.5)
+			for iz = math.max(0, cz - Rbc), math.min(nz - 1, cz + Rbc) do
+				local dz = uz[iz] - b.py[k]
+				local row = iz * nx + 1
+				for ix = math.max(0, cx - Rbc), math.min(nx - 1, cx + Rbc) do
+					local dx = ux[ix] - b.px[k]
+					local d2 = dx * dx + dz * dz
+					local j = row + ix
+					if d2 < bD[j] then
+						bD[j] = d2
+						bB[j] = bi
+						bK[j] = k
+					end
+				end
+			end
+		end
+		task.wait()
+	end
+	log("  relief : distances calculées")
+
+	-- hauteurs (unités puis studs), distance au bord de la route, hauteur de route locale
+	local H = table.create(cnt, 0)
+	local DE = table.create(cnt, 1e4)
+	local RH = table.create(cnt, 0)
+	local half = track.half
+	local lim = half + Config.WALL
+	local terr = track.def.terr or 70
+	local N = track.N
+	for iz = 0, nz - 1 do
+		for ix = 0, nx - 1 do
+			local k = iz * nx + ix + 1
+			local x, z = ux[ix], uz[iz]
+			local i = bestI[k]
+			local d = math.sqrt(bestD[k])
+			local n1 = math.noise(x / 900, z / 900, 5.1)
+			local th, h
+			if i >= 0 then
+				local a = track.ang[i]
+				local along = (x - px[i]) * math.cos(a) + (z - py[i]) * math.sin(a)
+				th = track:h_at((i * SP + along) % track.L) - 6.2 -- mesuré : les voxels remontent la surface de ~1,2 stud
+			else
+				th = 0
+			end
+			if canyon then
+				-- avec le kit 3D, les falaises sont des modèles : le relief en voxels reste plus bas et en retrait
+				local kitC = DesertDecor.hasKit()
+				local p0 = if kitC then 300 else 520
+				local rs = if kitC then 130 else 10
+				local far = p0 + n1 * 180
+				local of = math.clamp((math.min(i, N - i) - 70) / 90, 0, 1)
+				if i < 0 then
+					of = 1
+				end
+				local plateau = lerp(th + p0 + n1 * 180, far, math.clamp((d - 300) / 200, 0, 1))
+				plateau = plateau * of + (th + 40 + math.noise(x / 400, z / 400, 2.2) * 60) * (1 - of)
+				if d < lim + rs then
+					h = th
+				else
+					local t = smooth((d - lim - rs) / 150)
+					h = lerp(th, plateau, t)
+					h = th + terrace(h - th, 115)
+				end
+			elseif i >= 0 and math.min(i, N - i) < 75 and d < lim + 260 then
+				h = th -- zone de départ à plat (tribune, stands)
+			elseif track.style == "city" then
+				-- ville : sol presque plat, quelques terrasses de quartier
+				local base = 10 + terrace(math.max(0, n1 * 90), 30)
+				if d < lim + 10 then
+					h = th
+				else
+					h = lerp(th, base, smooth((d - lim - 10) / 200))
+				end
+			else
+				local hills = 30 + terr * (n1 * 1.4 + math.noise(x / 650, z / 650, 1.7) * 0.6)
+				local rcl = 640 + math.noise(x / 1500, z / 1500, 9.3) * 260
+				local rise = smooth((d - rcl) / 170) * (430 + math.noise(x / 500, z / 500, 4.4) * 120)
+				if rise > 0 then
+					hills += terrace(rise, 110)
+				end
+				if d < lim + 10 then
+					h = th
+				else
+					h = lerp(th, hills, smooth((d - lim - 10) / 260))
+				end
+			end
+			-- crevasse / gouffre : fosse profonde sous la piste
+			if i >= 0 and d < lim + 60 then
+				local a = track.ang[i]
+				local sg = i * SP + (x - px[i]) * math.cos(a) + (z - py[i]) * math.sin(a)
+				local gp = track:gapAt(sg)
+				if gp then
+					h = math.min(h, th - (if gp.big then 450 else 280))
+				end
+			end
+			local de = d - half
+			-- embranchements (canyon : grotte en tranchée, vallée des vignes, corniche)
+			local bi = bB[k]
+			if bi > 0 then
+				local bd = math.sqrt(bD[k])
+				local b = track.branches[bi]
+				local bf = b.h[bK[k]] - 6.2 -- même correction que la piste principale
+				local bhf = b.half
+				if b.kind == "cave" then
+					if bd < bhf + 90 then
+						h = bf
+					end
+				elseif b.kind == "ledge" then
+					if bd < bhf + 20 then
+						h = bf
+					elseif bd < bhf + 140 then
+						h = math.min(h, lerp(bf, bf + 330, smooth((bd - bhf - 20) / 120)))
+					end
+				else
+					local vl = bhf + 150
+					if bd < vl then
+						h = bf
+					elseif bd < vl + 260 then
+						h = math.min(h, lerp(bf, h, smooth((bd - vl) / 260)))
+					end
+				end
+				if bd - bhf < de then
+					de = bd - bhf
+					th = bf
+				end
+			end
+			H[k] = O.Y + h * S
+			DE[k] = de
+			RH[k] = O.Y + th * S
+		end
+		yieldEvery(iz, 40)
+	end
+	-- pente (studs par stud)
+	local G = table.create(cnt, 0)
+	for iz = 1, nz - 2 do
+		for ix = 1, nx - 2 do
+			local k = iz * nx + ix + 1
+			local gx = math.abs(H[k + 1] - H[k - 1])
+			local gz = math.abs(H[k + nx] - H[k - nx])
+			G[k] = math.max(gx, gz) / (2 * CG)
+		end
+	end
+	log("  relief : hauteurs calculées")
+	return { wx0 = wx0, wz0 = wz0, wx1 = wx1, wz1 = wz1, nx = nx, nz = nz, H = H, DE = DE, RH = RH, G = G, track = track }
+end
+
+-- interpolation bilinéaire d'un tableau de la grille en position monde (studs)
+local function sample(g, arr, x, z)
+	local fx = math.clamp((x - g.wx0) / CG, 0, g.nx - 1.001)
+	local fz = math.clamp((z - g.wz0) / CG, 0, g.nz - 1.001)
+	local ix, iz = math.floor(fx), math.floor(fz)
+	local tx, tz = fx - ix, fz - iz
+	local k = iz * g.nx + ix + 1
+	local a = arr[k] + (arr[k + 1] - arr[k]) * tx
+	local b = arr[k + g.nx] + (arr[k + g.nx + 1] - arr[k + g.nx]) * tx
+	return a + (b - a) * tz
+end
+MapBuilder.sample = sample
+
+-- strates d'épaisseurs variées : grès, calcaire pâle, bandes plus foncées
+-- (Rock et Limestone restent bleutés même teintés, Salt reste blanc : grès, sable et terre à la place)
+local STRATA = { M.Sand, M.Sandstone, M.Sandstone, M.Sand, M.Sandstone, M.Sand, M.Sandstone, M.Sandstone }
+local function strata(y)
+	local band = math.floor((y + math.sin(y / 31) * 5) / 10) % #STRATA
+	return STRATA[band + 1]
+end
+
+local function writeTerrain(g, log)
+	local terrain = workspace.Terrain
+	local canyon = g.track.style == "canyon"
+	local city = g.track.style == "city"
+	local minY, maxY = math.huge, -math.huge
+	for k = 1, #g.H do
+		minY = math.min(minY, g.H[k])
+		maxY = math.max(maxY, g.H[k])
+	end
+	local bottom = math.floor((minY - 24) / 4) * 4
+	local top = math.ceil((maxY + 24) / 4) * 4
+	local span = CHUNK * 4
+	local count = 0
+	local total = math.ceil((g.wx1 - g.wx0) / span) * math.ceil((g.wz1 - g.wz0) / span)
+	for X0 = g.wx0, g.wx1 - 1, span do
+		for Z0 = g.wz0, g.wz1 - 1, span do
+			-- hauteurs et matériaux de surface des colonnes du bloc
+			local colH, colM, colDeep = {}, {}, {}
+			local lo, hi = math.huge, -math.huge
+			for cx = 1, CHUNK do
+				local hx, mx, dx = {}, {}, {}
+				local x = X0 + (cx - 1) * 4 + 2
+				for cz = 1, CHUNK do
+					local z = Z0 + (cz - 1) * 4 + 2
+					local h = sample(g, g.H, x, z)
+					local de = sample(g, g.DE, x, z)
+					local gr = sample(g, g.G, x, z)
+					local rel = h - sample(g, g.RH, x, z)
+					local edge = math.noise(x / 45, z / 45, 0.7) * 9
+					local mat
+					local deep = if canyon then M.Sandstone else M.Ground -- (Ground devient verdâtre en grand)
+					if city then
+						deep = M.Concrete
+						if de < 2 then
+							mat = M.Asphalt
+						elseif de < 22 then
+							mat = M.Concrete -- trottoir
+						elseif gr > 0.5 then
+							mat = M.Concrete
+						else
+							mat = if math.noise(x / 160, z / 160, 6.6) > 0.45 then M.Grass else M.Pavement
+						end
+					elseif gr > 0.72 then
+						mat = "strata"
+						deep = "strata"
+					elseif not canyon and de < 0 then
+						mat = M.Asphalt -- prairie : vraie route, bord net (les lignes blanches cachent les marches des voxels)
+					elseif not canyon and de < 14 then
+						mat = M.Grass
+					elseif de < edge then
+						mat = M.Sand
+					elseif de < 16 + edge then
+						mat = if canyon then M.Sand else M.Ground
+					elseif canyon then
+						-- sable clair partout (fond et sommets), taches de grès et de terre
+						local n = math.noise(x / 90, z / 90, 3.3)
+						mat = if n > 0.32 or n < -0.38 then M.Sandstone else M.Sand
+					else
+						local n = math.noise(x / 110, z / 110, 6.6)
+						if n > 0.36 then
+							mat = M.Ground -- taches de terre dans l'herbe
+						elseif n < -0.3 then
+							mat = M.LeafyGrass
+						else
+							mat = M.Grass
+						end
+					end
+					if rel > 20 and not city then
+						deep = "strata"
+					end
+					hx[cz] = h
+					mx[cz] = mat
+					dx[cz] = deep
+					lo = math.min(lo, h)
+					hi = math.max(hi, h)
+				end
+				colH[cx] = hx
+				colM[cx] = mx
+				colDeep[cx] = dx
+			end
+			local yLo = math.floor((lo - 12) / 4) * 4
+			local yHi = math.ceil((hi + 4) / 4) * 4
+			local cxw, czw = X0 + span / 2, Z0 + span / 2
+			-- dessous : plein ; dessus : vide (efface une construction précédente)
+			if yLo - bottom >= 4 then
+				terrain:FillBlock(CFrame.new(cxw, (bottom + yLo) / 2, czw), Vector3.new(span, yLo - bottom, span), M.Ground)
+			end
+			if top - yHi >= 4 then
+				terrain:FillBlock(CFrame.new(cxw, (yHi + top) / 2, czw), Vector3.new(span, top - yHi, span), M.Air)
+			end
+			local ny = (yHi - yLo) // 4
+			local mats, occ = table.create(CHUNK), table.create(CHUNK)
+			for cx = 1, CHUNK do
+				local mX, oX = table.create(ny), table.create(ny)
+				local hx, mx, dx = colH[cx], colM[cx], colDeep[cx]
+				for vy = 1, ny do
+					local y0 = yLo + (vy - 1) * 4
+					local mY, oY = table.create(CHUNK), table.create(CHUNK)
+					local st = strata(y0)
+					for cz = 1, CHUNK do
+						local h = hx[cz]
+						local o = (h - y0) / 4
+						if o <= 0 then
+							mY[cz] = M.Air
+							oY[cz] = 0
+						else
+							if o > 1 then
+								o = 1
+							end
+							local depth = h - y0
+							local m
+							if depth < 6 then
+								m = mx[cz]
+							else
+								m = dx[cz]
+							end
+							if m == "strata" then
+								m = st
+							end
+							mY[cz] = m
+							oY[cz] = o
+						end
+					end
+					mX[vy] = mY
+					oX[vy] = oY
+				end
+				mats[cx] = mX
+				occ[cx] = oX
+			end
+			local region = Region3.new(Vector3.new(X0, yLo, Z0), Vector3.new(X0 + span, yHi, Z0 + span))
+			terrain:WriteVoxels(region, 4, mats, occ)
+			count += 1
+			if count % 6 == 0 then
+				task.wait()
+			end
+			if count % 150 == 0 then
+				log(("  terrain : %d / %d blocs"):format(count, total))
+			end
+		end
+	end
+	log(("  terrain : %d blocs écrits"):format(count))
+end
+
+-- ------------------------------------------------------------------ pièces de décor
+local function part(parent, size, cf, color, mat, shape)
+	local p = Instance.new("Part")
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.Size = size
+	p.CFrame = cf
+	p.Color = color
+	p.Material = mat or M.SmoothPlastic
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	if shape then
+		p.Shape = shape
+	end
+	p.Parent = parent
+	return p
+end
+
+-- arbre rond façon cartoon : tronc + 2 ou 3 boules de feuillage
+local function tree(parent, pos, scale, rng)
+	local m = Instance.new("Model")
+	m.Name = "Arbre"
+	local th = 7 * scale
+	part(m, Vector3.new(th, 1.6 * scale, 1.6 * scale), CFrame.new(pos + Vector3.new(0, th / 2, 0)) * CFrame.Angles(0, 0, math.pi / 2), P.trunk, M.Wood, Enum.PartType.Cylinder)
+	local leaf = P.leaves[rng:NextInteger(1, #P.leaves)]
+	local r = 6 * scale
+	part(m, Vector3.new(r * 2, r * 2, r * 2), CFrame.new(pos + Vector3.new(0, th + r * 0.6, 0)), leaf, M.SmoothPlastic, Enum.PartType.Ball)
+	local n = rng:NextInteger(1, 3)
+	for _ = 1, n do
+		local a = rng:NextNumber(0, math.pi * 2)
+		local rr = r * rng:NextNumber(0.55, 0.75)
+		local off = Vector3.new(math.cos(a) * r * 0.7, th + r * rng:NextNumber(0.2, 0.9), math.sin(a) * r * 0.7)
+		part(m, Vector3.new(rr * 2, rr * 2, rr * 2), CFrame.new(pos + off), leaf:Lerp(Color3.new(1, 1, 0.6), 0.08), M.SmoothPlastic, Enum.PartType.Ball)
+	end
+	m.Parent = parent
+end
+
+local function bush(parent, pos, scale, rng)
+	local leaf = P.leaves[rng:NextInteger(1, #P.leaves)]
+	for _ = 1, 2 do
+		local r = scale * rng:NextNumber(1.6, 2.6)
+		part(parent, Vector3.new(r * 2, r * 2, r * 2), CFrame.new(pos + Vector3.new(rng:NextNumber(-2, 2), r * 0.5, rng:NextNumber(-2, 2))), leaf, M.SmoothPlastic, Enum.PartType.Ball)
+	end
+end
+
+local function rock(parent, pos, scale, rng)
+	local c = P.sandstone:Lerp(Color3.fromRGB(120, 100, 90), rng:NextNumber(0.1, 0.6))
+	part(parent, Vector3.new(scale * rng:NextNumber(1, 1.6), scale * rng:NextNumber(0.6, 1), scale * rng:NextNumber(1, 1.5)),
+		CFrame.new(pos + Vector3.new(0, scale * 0.25, 0)) * CFrame.Angles(rng:NextNumber(-0.4, 0.4), rng:NextNumber(0, 6.3), rng:NextNumber(-0.4, 0.4)), c, M.Slate)
+end
+
+local function lantern(parent, pos)
+	local p = part(parent, Vector3.new(1.4, 2.2, 1.4), CFrame.new(pos), Color3.fromRGB(255, 170, 80), M.Neon)
+	p.Transparency = 0.15
+	part(parent, Vector3.new(1.8, 0.4, 1.8), CFrame.new(pos + Vector3.new(0, 1.3, 0)), Color3.fromRGB(40, 36, 32), M.Metal)
+	local l = Instance.new("PointLight")
+	l.Color = Color3.fromRGB(255, 190, 110)
+	l.Range = 40
+	l.Brightness = 0.9
+	l.Shadows = false
+	l.Parent = p
+end
+
+local function trackCf(track, i, lat, dy)
+	local x, y, h = track:pointAt(i, lat)
+	local a = track.ang[i % track.N]
+	local pos = track:toWorld(x, y, h) + Vector3.new(0, dy or 0, 0)
+	return CFrame.lookAt(pos, pos + Vector3.new(math.cos(a), 0, math.sin(a)))
+end
+
+local function startLine(track, folder)
+	local f = Instance.new("Folder")
+	f.Name = "Depart"
+	f.Parent = folder
+	local western = track.style == "canyon"
+	local w = track.half * 2 * S
+	local n = math.floor(w / 4)
+	for row = 0, 1 do
+		for k = 0, n - 1 do
+			local lat = (-w / 2 + (k + 0.5) * 4) / S
+			local cf = trackCf(track, 0, lat, -0.4) * CFrame.new(0, 0, (row - 0.5) * 4) -- enterré : ne flotte pas sur l'asphalte
+			local white = (k + row) % 2 == 0
+			part(f, Vector3.new(4, 1.2, 4), cf, if white then Color3.new(1, 1, 1) else Color3.fromRGB(25, 25, 28), M.SmoothPlastic)
+		end
+	end
+	if western then
+		DesertDecor.startArch(track, f) -- ailleurs : portique acier de CircuitDecor.startZone
+	end
+end
+
+local function boostPads(track, folder)
+	local f = Instance.new("Folder")
+	f.Name = "Boosts"
+	f.Parent = folder
+	for _, b in ipairs(track.features.boosts) do
+		local cf = trackCf(track, b.i, b.lat, 0.2)
+		part(f, Vector3.new(28, 0.3, 17), cf, Color3.fromRGB(255, 120, 30), M.SmoothPlastic)
+		for k = -1, 1 do
+			for _, s in ipairs({ -1, 1 }) do
+				local c = cf * CFrame.new(s * 3.2, 0.12, k * 5) * CFrame.Angles(0, s * 0.75, 0)
+				part(f, Vector3.new(1.4, 0.3, 9), c, Color3.fromRGB(255, 235, 80), M.Neon)
+			end
+		end
+	end
+end
+
+-- tremplin avant chaque crevasse, panneaux d'avertissement
+local function gapRamps(track, folder)
+	local f = Instance.new("Folder")
+	f.Name = "Crevasses"
+	f.Parent = folder
+	for _, gp in ipairs(track.features.gaps) do
+		local w = track.half * 2 * S
+		local len = gp.ramp * SP * S
+		local cf = trackCf(track, gp.i0 - 4, 0, 1.25) * CFrame.new(0, 0, -0.5 * SP * S)
+		-- la pente monte dans le sens de la course
+		part(f, Vector3.new(w, 2.5, len), cf * CFrame.Angles(0, math.pi, 0), Color3.fromRGB(240, 120, 30), M.WoodPlanks, Enum.PartType.Wedge)
+		for k = -3, 3 do
+			local lat = k * track.half / 3.6
+			part(f, Vector3.new(2, 0.4, 2.5), trackCf(track, gp.i0, lat, 2.4), Color3.new(1, 1, 1), M.SmoothPlastic)
+		end
+		for _, side in ipairs({ -1, 1 }) do
+			local post = trackCf(track, gp.i0 - 30, side * (track.half + 20), 6)
+			part(f, Vector3.new(1, 12, 1), post, P.wood, M.Wood)
+			local board = part(f, Vector3.new(12, 4, 0.6), post * CFrame.new(0, 7, 0), Color3.fromRGB(255, 205, 40), M.SmoothPlastic)
+			for _, face in ipairs({ Enum.NormalId.Front, Enum.NormalId.Back }) do
+				local sgui = Instance.new("SurfaceGui")
+				sgui.Face = face
+				sgui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
+				sgui.PixelsPerStud = 20
+				local t = Instance.new("TextLabel")
+				t.Size = UDim2.fromScale(1, 1)
+				t.BackgroundTransparency = 1
+				t.Text = if gp.big then "⚠ GOUFFRE" else "⚠ CREVASSE"
+				t.Font = Enum.Font.GothamBlack
+				t.TextScaled = true
+				t.TextColor3 = Color3.fromRGB(30, 30, 30)
+				t.Parent = sgui
+				sgui.Parent = board
+			end
+		end
+	end
+end
+
+local function caves(track, folder)
+	if track.style == "canyon" then
+		return DesertDecor.caves(track, folder) -- voûte naturelle et décor de mine
+	end
+	local f = Instance.new("Folder")
+	f.Name = "Grottes"
+	f.Parent = folder
+	local terrain = workspace.Terrain
+	-- grande grotte sur le parcours principal : plafond de grès au-dessus de la piste
+	if track.cave_i0 >= 0 then
+		local w = (track.half + Config.WALL + 80) * 2 * S
+		for i = track.cave_i0, track.cave_i1, 2 do
+			local cf = trackCf(track, i, 0, 0)
+			terrain:FillBlock(cf * CFrame.new(0, 58 + 60, 0), Vector3.new(w, 120, SP * 2 * S + 4), M.Sandstone)
+			if (i - track.cave_i0) % 12 == 0 then
+				for _, s in ipairs({ -1, 1 }) do
+					lantern(f, trackCf(track, i, s * (track.half + Config.WALL + 2), 6).Position)
+				end
+			end
+		end
+	end
+	-- grotte-raccourci : plafond au-dessus de la tranchée
+	for _, b in ipairs(track.branches) do
+		if b.kind == "cave" then
+			local w = (b.half + 110) * 2 * S
+			for k = 0, b.n - 1, 2 do
+				local pos = track:toWorld(b.px[k], b.py[k], b.h[k])
+				local a = b.ang[k]
+				local cf = CFrame.lookAt(pos, pos + Vector3.new(math.cos(a), 0, math.sin(a)))
+				local edge = math.min(k, b.n - 1 - k)
+				if edge > 6 then
+					terrain:FillBlock(cf * CFrame.new(0, 46 + 60, 0), Vector3.new(w, 120, SP * 2 * S + 4), M.Sandstone)
+				end
+				if k % 12 == 0 then
+					for _, s in ipairs({ -1, 1 }) do
+						local p = pos + Vector3.new(-math.sin(a), 0, math.cos(a)) * (s * (b.half + 14) * S) + Vector3.new(0, 6, 0)
+						lantern(f, p)
+					end
+				end
+			end
+		end
+	end
+end
+
+local ROUND_TREES = { "ArbreRond1", "ArbreRond2", "ArbreRond3", "ArbreRond4" }
+local PINES = { "Sapin1", "Sapin2" }
+local HEDGES = { "Haie1", "Haie2" }
+local PEBBLES = { "Caillou1", "Caillou2", "Caillou3" }
+
+local function decorate(track, g, folder)
+	local f = Instance.new("Folder")
+	f.Name = "Decor"
+	f.Parent = folder
+	local rng = Random.new(track.index * 131)
+	local canyon = track.style == "canyon"
+	local lim = track.half + Config.WALL
+	local trees, bushes, rocks = 0, 0, 0
+	local forest = track.def.deco == "pine" -- Vallée : forêt de sapins dense
+	local maxTrees = if canyon then 260 elseif forest then 1100 else 650
+	for iz = 2, g.nz - 3, 2 do
+		for ix = 2, g.nx - 3, 2 do
+			local k = iz * g.nx + ix + 1
+			local de = g.DE[k]
+			local gr = g.G[k]
+			local x = g.wx0 + ix * CG + rng:NextNumber(-3, 3)
+			local z = g.wz0 + iz * CG + rng:NextNumber(-3, 3)
+			local h = sample(g, g.H, x, z)
+			local rel = h - g.RH[k]
+			local pos = Vector3.new(x, h - 0.6, z)
+			if de > lim - track.half + 25 and gr < 0.35 then
+				local grassy = (not canyon) or rel > 30
+				local dense = math.noise(x / 260, z / 260, 8.8) > 0.05
+				if grassy and trees < maxTrees and rng:NextNumber() < (if dense then (if forest then 0.08 else 0.045) else (if forest then 0.02 else 0.008)) then
+					-- arbres du kit Blender (sapins surtout dans la Vallée), sinon arbres en blocs
+					local sc = rng:NextNumber(0.9, 1.7)
+					local names = if track.def.deco == "pine" and rng:NextNumber() < 0.65 then PINES else ROUND_TREES
+					if not DesertDecor.place(f, names, pos, sc * 18, rng) then
+						tree(f, pos, sc, rng)
+					end
+					trees += 1
+				elseif grassy and bushes < 500 and rng:NextNumber() < 0.012 then
+					local sc = rng:NextNumber(0.8, 1.4)
+					if not DesertDecor.place(f, HEDGES, pos, sc * 4, rng) then
+						bush(f, pos, sc, rng)
+					end
+					bushes += 1
+				elseif not canyon and rocks < 200 and rng:NextNumber() < 0.004 then
+					DesertDecor.place(f, PEBBLES, pos, rng:NextNumber(3, 14), rng, true)
+					rocks += 1
+				elseif canyon and not grassy and rocks < 300 and rng:NextNumber() < 0.03 then
+					rock(f, pos, rng:NextNumber(3, 10), rng)
+					rocks += 1
+				end
+			elseif canyon and de > lim - track.half and gr >= 0.35 and gr < 0.9 and rocks < 300 and rng:NextNumber() < 0.04 then
+				rock(f, pos, rng:NextNumber(4, 12), rng)
+				rocks += 1
+			end
+		end
+		yieldEvery(iz, 30)
+	end
+	return trees
+end
+
+-- ------------------------------------------------------------------ Port Néon
+-- barrières basses avec une bande de néon (cyan à gauche, magenta à droite) et lampadaires
+local function neonBarriers(track, folder)
+	local f = Instance.new("Folder")
+	f.Name = "Barrieres"
+	f.Parent = folder
+	local lat = track.half + Config.WALL - 6
+	-- ligne centrale en pointillés (bien visible la nuit)
+	for i = 0, track.N - 1, 6 do
+		local skip = false
+		for _, gp in ipairs(track.features.gaps) do
+			if i > gp.i0 - 8 and i < gp.i1 + 2 then
+				skip = true
+			end
+		end
+		if not skip then
+			part(f, Vector3.new(0.9, 0.2, 8), trackCf(track, i, 0, 0.12), Color3.fromRGB(245, 245, 235), M.SmoothPlastic)
+		end
+	end
+	for si, s in ipairs({ -1, 1 }) do
+		local col = P.neon[si]
+		local prev
+		for i = 0, track.N - 1, 5 do
+			local skip = false
+			for _, gp in ipairs(track.features.gaps) do
+				if i > gp.i0 - 6 and i < gp.i1 + 6 then
+					skip = true
+				end
+			end
+			if skip then
+				prev = nil
+			else
+				local cf = trackCf(track, i, s * lat, 0)
+				if prev then
+					local a, b = prev.Position, cf.Position
+					local len = (b - a).Magnitude
+					if len < 30 then
+						local mid = CFrame.lookAt((a + b) / 2, b)
+						part(f, Vector3.new(1.2, 2.2, len + 0.4), mid * CFrame.new(0, 1.1, 0), Color3.fromRGB(34, 36, 46), M.Metal)
+						part(f, Vector3.new(1.3, 0.35, len + 0.4), mid * CFrame.new(0, 2.0, 0), col, M.Neon)
+					end
+				end
+				prev = cf
+				if i % 25 == 0 then
+					-- lampadaire penché vers la piste
+					local base = trackCf(track, i, s * (lat + 8), 0)
+					part(f, Vector3.new(0.8, 18, 0.8), base * CFrame.new(0, 9, 0), Color3.fromRGB(50, 52, 62), M.Metal)
+					local head = part(f, Vector3.new(4, 0.6, 1.4), base * CFrame.new(-s * 1.6, 18, 0), Color3.fromRGB(255, 240, 210), M.Neon)
+					local l = Instance.new("SpotLight")
+					l.Face = Enum.NormalId.Bottom
+					l.Angle = 120
+					l.Range = 60
+					l.Brightness = 5
+					l.Color = Color3.fromRGB(255, 225, 180)
+					l.Parent = head
+				end
+			end
+		end
+		task.wait()
+	end
+end
+
+local SIGNS = { "NÉON", "TURBO", "CAFÉ", "HÔTEL", "PIZZA", "ARCADE", "RAMEN", "GARAGE", "DISCO", "24/24", "CINÉ", "KARAOKÉ" }
+
+-- enseigne lumineuse sur la façade avant (un immeuble sur trois environ)
+local function addSign(m, pos, w, d, hgt, rng)
+	if rng:NextNumber() < 0.35 then
+		local sw = math.min(w * 0.9, 22)
+		local sign = part(m, Vector3.new(sw, sw * 0.32, 0.6), CFrame.new(pos + Vector3.new(0, math.min(hgt * 0.5, 30), d / 2 + 0.5)), Color3.fromRGB(12, 12, 20), M.SmoothPlastic)
+		local txt = SIGNS[rng:NextInteger(1, #SIGNS)]
+		local tc = P.neon[rng:NextInteger(1, #P.neon)]
+		for _, face in ipairs({ Enum.NormalId.Front, Enum.NormalId.Back }) do
+			local sg = Instance.new("SurfaceGui")
+			sg.Face = face
+			sg.LightInfluence = 0
+			sg.Brightness = 2.5
+			sg.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
+			sg.PixelsPerStud = 16
+			local t = Instance.new("TextLabel")
+			t.Size = UDim2.fromScale(1, 1)
+			t.BackgroundTransparency = 1
+			t.Text = txt
+			t.Font = Enum.Font.GothamBlack
+			t.TextScaled = true
+			t.TextColor3 = tc
+			t.Parent = sg
+			sg.Parent = sign
+		end
+		do
+			-- l'enseigne colore la rue et la façade
+			local glow = Instance.new("PointLight")
+			glow.Color = tc
+			glow.Range = 28
+			glow.Brightness = 2
+			glow.Shadows = false
+			glow.Parent = sign
+		end
+	end
+end
+
+local function tower(parent, pos, w, d, hgt, rng)
+	local m = Instance.new("Model")
+	m.Name = "Immeuble"
+	local body = part(m, Vector3.new(w, hgt, d), CFrame.new(pos + Vector3.new(0, hgt / 2, 0)), P.tower[rng:NextInteger(1, #P.tower)], M.SmoothPlastic)
+	body.CastShadow = false
+	local col = P.neon[rng:NextInteger(1, #P.neon)]
+	-- fenêtres : bandes lumineuses, certains étages éteints
+	local warm = Color3.fromRGB(255, 220, 150)
+	for k = 1, math.floor(hgt / 7) do
+		if rng:NextNumber() < 0.55 then
+			local lit = if rng:NextNumber() < 0.75 then warm else Color3.fromRGB(120, 200, 255)
+			part(m, Vector3.new(w + 0.3, 1.6, d * 0.86), CFrame.new(pos.X, pos.Y + k * 7 - 2, pos.Z), lit, M.Neon)
+		end
+	end
+	-- arêtes en néon, liseré de toit, antenne
+	if rng:NextNumber() < 0.6 then
+		for _, sx in ipairs({ -1, 1 }) do
+			part(m, Vector3.new(0.6, hgt, 0.6), CFrame.new(pos + Vector3.new(sx * w / 2, hgt / 2, d / 2)), col, M.Neon)
+		end
+	end
+	part(m, Vector3.new(w + 0.6, 0.6, d + 0.6), CFrame.new(pos + Vector3.new(0, hgt, 0)), col, M.Neon)
+	if rng:NextNumber() < 0.3 then
+		part(m, Vector3.new(0.5, 14, 0.5), CFrame.new(pos + Vector3.new(0, hgt + 7, 0)), Color3.fromRGB(255, 50, 50), M.Neon)
+	end
+	addSign(m, pos, w, d, hgt, rng)
+	m.Parent = parent
+	return m
+end
+
+-- immeubles sur une grille d'îlots (un tous les 40 studs), plus hauts loin de la piste
+local TOWERS = { "Tour1", "Tour2", "Tour3", "Tour4" }
+local BLOCKS = { "Immeuble1", "Immeuble2", "Tour4" }
+
+local function buildCity(track, g, folder)
+	local f = Instance.new("Folder")
+	f.Name = "Ville"
+	f.Parent = folder
+	local rng = Random.new(track.index * 977)
+	local count = 0
+	for iz = 2, g.nz - 3, 5 do
+		for ix = 2, g.nx - 3, 5 do
+			if count < 420 then
+				local k = iz * g.nx + ix + 1
+				local w = rng:NextNumber(16, 32)
+				local d = rng:NextNumber(16, 32)
+				local clear = Config.WALL + 18 + math.max(w, d) / S * 0.75 -- rues bordées d'immeubles, sans grands vides
+				local de = g.DE[k]
+				if de > clear and g.G[k] < 0.35 and rng:NextNumber() < 0.8 then
+					local x = g.wx0 + ix * CG + rng:NextNumber(-4, 4)
+					local z = g.wz0 + iz * CG + rng:NextNumber(-4, 4)
+					local h = sample(g, g.H, x, z)
+					local far = math.clamp((de - clear) / 900, 0, 1)
+					local hgt = rng:NextNumber(30, 70) + far * rng:NextNumber(40, 160)
+					if rng:NextNumber() < 0.06 then
+						hgt += 120
+					end
+					-- immeubles Blender (kit ville) alignés sur la grille des rues, sinon immeubles en blocs
+					local m = DesertDecor.place(f, if hgt > 75 then TOWERS else BLOCKS, Vector3.new(x, h - 1, z), hgt, rng, false, rng:NextInteger(0, 3) * math.pi / 2)
+					if m then
+						local col = P.neon[rng:NextInteger(1, #P.neon)]
+						local wall = P.tower[rng:NextInteger(1, #P.tower)]
+						-- teinte des fenêtres par immeuble (néon : valeurs basses, sinon blanc saturé)
+						local win = ({ Color3.fromRGB(160, 128, 92), Color3.fromRGB(110, 130, 160), Color3.fromRGB(150, 148, 140), Color3.fromRGB(170, 120, 80) })[rng:NextInteger(1, 4)]
+						for _, p in ipairs(m:GetDescendants()) do
+							if p:IsA("BasePart") then
+								local n = string.lower(p.Name)
+								if string.sub(n, 1, 4) == "neon" then
+									p.Color = col
+								elseif string.sub(n, 1, 5) == "beton" then
+									p.Color = wall
+								elseif string.sub(n, 1, 7) == "fenetre" then
+									p.Color = win
+								end
+							end
+						end
+						local _, size = m:GetBoundingBox()
+						addSign(m, Vector3.new(x, h - 1, z), size.X, size.Z, hgt, rng)
+					else
+						tower(f, Vector3.new(x, h - 1, z), w, d, hgt, rng)
+					end
+					count += 1
+				end
+			end
+		end
+		task.wait()
+	end
+	return count
+end
+
+DesertDecor.init({ part = part, trackCf = trackCf, sample = sample, lantern = lantern, CG = CG })
+CircuitDecor.init({ part = part, trackCf = trackCf })
+
+-- ------------------------------------------------------------------ construction
+function MapBuilder.build(index, log)
+	log = log or print
+	local t0 = os.clock()
+	local track = Track.new(index)
+	log(("Construction du circuit %d : %s (%s, %d points)"):format(index, track.def.name, track.style, track.N))
+	local maps, old = folderFor(index)
+	if old then
+		old:Destroy()
+	end
+	local folder = Instance.new("Folder")
+	folder.Name = "Track" .. index
+	MapBuilder.setupLook()
+	local g = buildGrid(track, log)
+	writeTerrain(g, log)
+	folder.Parent = maps
+	caves(track, folder)
+	startLine(track, folder)
+	boostPads(track, folder)
+	gapRamps(track, folder)
+	local trees
+	if track.style == "city" then
+		neonBarriers(track, folder)
+		CircuitDecor.startZone(track, folder)
+		trees = buildCity(track, g, folder)
+	else
+		if track.style == "canyon" then
+			trees = DesertDecor.decorate(track, g, folder)
+			DesertDecor.kitCliffs(track, g, folder)
+		else
+			CircuitDecor.markings(track, folder)
+			CircuitDecor.guardrails(track, folder)
+			CircuitDecor.startZone(track, folder)
+			trees = decorate(track, g, folder)
+			DesertDecor.prairieCliffs(track, g, folder)
+		end
+	end
+	folder:SetAttribute("Built", true)
+	folder:SetAttribute("Version", MapBuilder.VERSION)
+	folder:SetAttribute("Name", track.def.name)
+	log(("Circuit %d terminé en %.1f s (%d %s)"):format(index, os.clock() - t0, trees, if track.style == "city" then "immeubles" else "arbres"))
+	return folder
+end
+
+function MapBuilder.buildAll()
+	MapBuilder.applyLighting("prairie")
+	for _, i in ipairs(Config.ROTATION) do
+		MapBuilder.build(i)
+	end
+	print("Tous les circuits sont construits : enregistrez la place (Ctrl+S) pour les garder.")
+end
+
+return MapBuilder
+]]></ProtectedString></Properties></Item>
+<Item class="ModuleScript" referent="RBX0000002A"><Properties><string name="Name">Progression</string><ProtectedString name="Source"><![CDATA[-- Progression sauvegardée (DataStoreService) : XP et niveaux, pièces, voitures achetées, peintures, caisses,
+-- passe de course gratuit (une récompense par niveau). Monnaie du jeu uniquement, pas d'argent réel.
+-- Si les DataStores sont indisponibles (Studio sans « Accès aux services API »), tout marche en mémoire.
+local Players = game:GetService("Players")
+local DataStoreService = game:GetService("DataStoreService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local TC = ReplicatedStorage:WaitForChild("TurboCircuit")
+local Config = require(TC.Config)
+local RaceEvent = TC:WaitForChild("Remotes"):WaitForChild("RaceEvent")
+
+local Progression = {}
+
+local store = nil
+do
+	local ok, s = pcall(function()
+		return DataStoreService:GetDataStore(Config.DATASTORE)
+	end)
+	if ok then
+		store = s
+	else
+		warn("[TurboCircuit] DataStore indisponible, progression non sauvegardée :", s)
+	end
+end
+
+local profiles = {} -- Player -> profil
+local loaded = {} -- Player -> true quand le chargement est terminé (sauvegarde autorisée)
+local dirty = {}
+local rng = Random.new()
+
+local function defaultProfile()
+	local cars = {}
+	for i, price in ipairs(Config.CAR_PRICE) do
+		if price == 0 then
+			cars[tostring(i)] = true
+		end
+	end
+	return { v = 1, xp = 0, level = 1, coins = 0, crates = 0, cars = cars, paints = { origine = true }, paint = "origine", races = 0, wins = 0 }
+end
+
+-- complète un profil chargé avec les champs ajoutés depuis
+local function fix(p)
+	local d = defaultProfile()
+	for k, v in pairs(d) do
+		if p[k] == nil then
+			p[k] = v
+		end
+	end
+	for k in pairs(d.cars) do
+		p.cars[k] = true
+	end
+	p.paints.origine = true
+	return p
+end
+
+local function retry(fn)
+	for attempt = 1, 3 do
+		local ok, res = pcall(fn)
+		if ok then
+			return true, res
+		end
+		warn("[TurboCircuit] DataStore, essai " .. attempt .. " :", res)
+		task.wait(attempt * 2)
+	end
+	return false
+end
+
+-- ------------------------------------------------------------------ envoi au client
+function Progression.publicData(player)
+	local p = profiles[player]
+	if not p then
+		return nil
+	end
+	local cars = {}
+	for k in pairs(p.cars) do
+		table.insert(cars, tonumber(k))
+	end
+	local paints = {}
+	for k in pairs(p.paints) do
+		table.insert(paints, k)
+	end
+	return { xp = p.xp, level = p.level, need = Config.xpForLevel(p.level), coins = p.coins, crates = p.crates, cars = cars, paints = paints, paint = p.paint, races = p.races, wins = p.wins, saved = store ~= nil }
+end
+
+local function push(player, extra)
+	local d = Progression.publicData(player)
+	if d then
+		RaceEvent:FireClient(player, { t = "profile", data = d, toast = extra })
+	end
+end
+
+-- ------------------------------------------------------------------ chargement / sauvegarde
+local function load(player)
+	local p = nil
+	if store then
+		local ok, data = retry(function()
+			return store:GetAsync("u_" .. player.UserId)
+		end)
+		if ok then
+			p = if type(data) == "table" then fix(data) else defaultProfile()
+			loaded[player] = true
+		else
+			-- lecture impossible : on joue avec un profil vierge mais on ne l'écrit pas (pour ne rien écraser)
+			p = defaultProfile()
+			warn("[TurboCircuit] profil de " .. player.Name .. " non chargé : sauvegarde désactivée pour cette session")
+		end
+	else
+		p = defaultProfile()
+	end
+	if not player.Parent then
+		return
+	end
+	profiles[player] = p
+	player:SetAttribute("Paint", p.paint)
+	player:SetAttribute("Level", p.level)
+	push(player)
+end
+
+function Progression.save(player)
+	local p = profiles[player]
+	if not (store and p and loaded[player] and dirty[player]) then
+		return
+	end
+	dirty[player] = nil
+	local ok = retry(function()
+		store:UpdateAsync("u_" .. player.UserId, function()
+			return p
+		end)
+	end)
+	if not ok then
+		dirty[player] = true
+	end
+end
+
+-- ------------------------------------------------------------------ gains
+local giveReward
+
+local function addXp(player, amount, toasts)
+	local p = profiles[player]
+	p.xp += amount
+	while p.xp >= Config.xpForLevel(p.level) do
+		p.xp -= Config.xpForLevel(p.level)
+		p.level += 1
+		table.insert(toasts, ("NIVEAU %d !"):format(p.level))
+		local rw = Config.PASS[p.level]
+		if rw then
+			giveReward(player, rw, toasts, "Passe")
+		end
+	end
+	player:SetAttribute("Level", p.level)
+end
+
+function giveReward(player, rw, toasts, from)
+	local p = profiles[player]
+	local prefix = if from then from .. " : " else ""
+	if rw.kind == "coins" then
+		p.coins += rw.amount
+		table.insert(toasts, prefix .. "+" .. Config.rewardText(rw))
+	elseif rw.kind == "xp" then
+		table.insert(toasts, prefix .. "+" .. Config.rewardText(rw))
+		addXp(player, rw.amount, toasts)
+	elseif rw.kind == "crate" then
+		p.crates += rw.count or 1
+		table.insert(toasts, prefix .. "+" .. Config.rewardText(rw))
+	elseif rw.kind == "paint" then
+		if p.paints[rw.id] then
+			p.coins += 200
+			table.insert(toasts, prefix .. "peinture déjà possédée : +200 pièces")
+		else
+			p.paints[rw.id] = true
+			table.insert(toasts, prefix .. Config.rewardText(rw))
+		end
+	elseif rw.kind == "car" then
+		local k = tostring(rw.car)
+		if p.cars[k] then
+			local refund = math.max(300, math.floor(Config.CAR_PRICE[rw.car] / 2))
+			p.coins += refund
+			table.insert(toasts, prefix .. ("%s déjà possédée : +%d pièces"):format(Config.CARS[rw.car].name, refund))
+		else
+			p.cars[k] = true
+			table.insert(toasts, prefix .. Config.rewardText(rw) .. " débloquée !")
+		end
+	end
+	dirty[player] = true
+end
+
+-- fin de course : place (1 = premier), nombre de concurrents, a franchi la ligne ?
+function Progression.raceResult(player, place, count, finished)
+	local p = profiles[player]
+	if not p then
+		return nil
+	end
+	local coins = Config.RACE_COINS[math.clamp(place, 1, #Config.RACE_COINS)]
+	local xp = Config.RACE_XP_BASE + Config.RACE_XP_PER_BEATEN * math.max(0, count - place) + (if finished then Config.FINISH_XP else 0)
+	if not finished then
+		coins = math.floor(coins / 2)
+	end
+	p.coins += coins
+	p.races += 1
+	if place == 1 and finished then
+		p.wins += 1
+	end
+	local toasts = {}
+	addXp(player, xp, toasts)
+	dirty[player] = true
+	push(player, toasts)
+	task.spawn(Progression.save, player)
+	return { xp = xp, coins = coins }
+end
+
+function Progression.owns(player, carIndex)
+	local p = profiles[player]
+	if not p then
+		return Config.CAR_PRICE[carIndex] == 0
+	end
+	return p.cars[tostring(carIndex)] == true
+end
+
+function Progression.paintColor(player, carIndex)
+	local p = Config.paintById(player:GetAttribute("Paint") or "origine")
+	return if p and p.color then p.color else Config.CARS[carIndex].color
+end
+
+-- ------------------------------------------------------------------ boutique (appelé par RaceServer)
+function Progression.handle(player, msg)
+	local p = profiles[player]
+	if not p then
+		return
+	end
+	if msg.t == "buyCar" then
+		local i = tonumber(msg.car)
+		local price = i and Config.CAR_PRICE[i]
+		if not price or p.cars[tostring(i)] then
+			return
+		end
+		if p.coins < price then
+			push(player, { "Pas assez de pièces" })
+			return
+		end
+		p.coins -= price
+		p.cars[tostring(i)] = true
+		dirty[player] = true
+		player:SetAttribute("Car", i)
+		push(player, { Config.CARS[i].name .. " achetée !" })
+	elseif msg.t == "buyCrate" then
+		if p.coins < Config.CRATE_PRICE then
+			push(player, { "Pas assez de pièces" })
+			return
+		end
+		p.coins -= Config.CRATE_PRICE
+		p.crates += 1
+		dirty[player] = true
+		push(player, { "+1 caisse" })
+	elseif msg.t == "openCrate" then
+		if p.crates <= 0 then
+			return
+		end
+		p.crates -= 1
+		local total = 0
+		for _, l in ipairs(Config.CRATE_LOOT) do
+			total += l.w
+		end
+		local x = rng:NextNumber() * total
+		local pick = Config.CRATE_LOOT[1]
+		for _, l in ipairs(Config.CRATE_LOOT) do
+			x -= l.w
+			if x <= 0 then
+				pick = l
+				break
+			end
+		end
+		local rw
+		if pick.kind == "coins" then
+			rw = { kind = "coins", amount = rng:NextInteger(pick.min, pick.max) }
+		elseif pick.kind == "xp" then
+			rw = { kind = "xp", amount = pick.amount }
+		else
+			local missing = {}
+			for _, pt in ipairs(Config.PAINTS) do
+				if not p.paints[pt.id] then
+					table.insert(missing, pt.id)
+				end
+			end
+			rw = if #missing > 0 then { kind = "paint", id = missing[rng:NextInteger(1, #missing)] } else { kind = "coins", amount = 400 }
+		end
+		local toasts = {}
+		giveReward(player, rw, toasts, "Caisse")
+		push(player, toasts)
+	elseif msg.t == "paint" then
+		local id = tostring(msg.id)
+		if p.paints[id] then
+			p.paint = id
+			player:SetAttribute("Paint", id)
+			dirty[player] = true
+			push(player)
+		end
+	elseif msg.t == "profile" then
+		push(player)
+	end
+end
+
+-- ------------------------------------------------------------------ cycle de vie
+function Progression.start()
+	Players.PlayerAdded:Connect(load)
+	for _, pl in ipairs(Players:GetPlayers()) do
+		task.spawn(load, pl)
+	end
+	Players.PlayerRemoving:Connect(function(pl)
+		Progression.save(pl)
+		profiles[pl] = nil
+		loaded[pl] = nil
+		dirty[pl] = nil
+	end)
+	game:BindToClose(function()
+		local n = 0
+		for pl in pairs(profiles) do
+			n += 1
+			task.spawn(function()
+				Progression.save(pl)
+				n -= 1
+			end)
+		end
+		local t = os.clock()
+		while n > 0 and os.clock() - t < 25 do
+			task.wait(0.2)
+		end
+	end)
+	task.spawn(function()
+		while true do
+			task.wait(120)
+			for pl in pairs(profiles) do
+				task.spawn(Progression.save, pl)
+			end
+		end
+	end)
+end
+
+return Progression
+]]></ProtectedString></Properties></Item>
+<Item class="Script" referent="RBX0000002B"><Properties><string name="Name">RaceServer</string><ProtectedString name="Source"><![CDATA[-- Serveur de course : salle d'attente, rotation des circuits, grille de départ, bots (physique + IA
+-- portées de Godot), bonus (huile, mine, missile), arrivée et classement.
+-- Chaque joueur simule sa propre voiture (réactivité) et envoie son état 20 fois par seconde ;
+-- le serveur simule les bots et renvoie l'état de toutes les voitures à tout le monde.
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local TC = ReplicatedStorage:WaitForChild("TurboCircuit")
+local Config = require(TC.Config)
+local Track = require(TC.Track)
+local CarPhysics = require(TC.CarPhysics)
+local AI = require(TC.AI)
+local MapBuilder = require(script.Parent:WaitForChild("MapBuilder"))
+local Progression = require(script.Parent:WaitForChild("Progression"))
+
+local Remotes = TC:WaitForChild("Remotes")
+local RaceEvent = Remotes:WaitForChild("RaceEvent")
+local CarSync = Remotes:WaitForChild("CarSync")
+local PlayerState = Remotes:WaitForChild("PlayerState")
+
+Players.CharacterAutoLoads = false
+
+local SP = Config.SPACING
+local REC = CarPhysics.REC
+
+local state = "lobby" -- lobby, building, grid, race, results
+local rotation = 1
+local trackIndex = Config.ROTATION[1]
+local track = nil
+local racers = {} -- slot -> racer
+local bySlotPlayer = {} -- Player -> racer
+local setupMsg = nil
+local lobbyEndsAt = 0
+local startAt = 0
+local finishCount = 0
+local firstPlayerFinish = nil
+local firstFinish = nil
+local hazards = {}
+local hazardId = 0
+local rocksDown = {} -- id du rocher -> true tant qu'il est brisé
+local debrisByRock = {} -- id du rocher -> débris posés sur la route
+local debrisList = {} -- tous les débris (pour la physique)
+
+local function rebuildDebris()
+	debrisList = {}
+	for _, list in pairs(debrisByRock) do
+		for _, db in ipairs(list) do
+			table.insert(debrisList, db)
+		end
+	end
+end
+local ROCK_RESPAWN = 15
+local rng = Random.new()
+
+local function now()
+	return workspace:GetServerTimeNow()
+end
+
+local function raceTime()
+	return now() - startAt
+end
+
+local function broadcast(msg)
+	RaceEvent:FireAllClients(msg)
+end
+
+local function stateMsgFor()
+	if state == "lobby" then
+		return { t = "lobby", track = Config.ROTATION[rotation], endsAt = lobbyEndsAt }
+	elseif state == "building" then
+		return { t = "building", track = trackIndex }
+	elseif setupMsg then
+		return setupMsg
+	end
+	return nil
+end
+
+-- ------------------------------------------------------------------ voitures
+local function carList()
+	local list = {}
+	for _, r in pairs(racers) do
+		if not r.left then
+			table.insert(list, r.car)
+		end
+	end
+	return list
+end
+
+local function progressOf(r)
+	return CarPhysics.progress(r.car, track)
+end
+
+-- classement : arrivés d'abord (ordre d'arrivée), puis progression
+local function rankOrder()
+	local list = {}
+	for _, r in pairs(racers) do
+		if not r.left then
+			table.insert(list, r)
+		end
+	end
+	table.sort(list, function(a, b)
+		if a.place and b.place then
+			return a.place < b.place
+		elseif a.place then
+			return true
+		elseif b.place then
+			return false
+		end
+		return progressOf(a) > progressOf(b)
+	end)
+	return list
+end
+
+local function placeOf(r)
+	for i, o in ipairs(rankOrder()) do
+		if o == r then
+			return i
+		end
+	end
+	return 1
+end
+
+local function markFinished(r)
+	if r.place then
+		return
+	end
+	finishCount += 1
+	r.place = finishCount
+	r.finishTime = raceTime()
+	r.car.finished = true
+	if not r.bot and not firstPlayerFinish then
+		firstPlayerFinish = now()
+	end
+	firstFinish = firstFinish or now()
+	broadcast({ t = "finish", slot = r.slot, place = r.place, time = r.finishTime })
+end
+
+-- ------------------------------------------------------------------ bonus
+local function pickItem(r)
+	local n = 0
+	for _ in pairs(racers) do
+		n += 1
+	end
+	local rf = if n > 1 then (placeOf(r) - 1) / (n - 1) else 0
+	local total = 0
+	local w = {}
+	for _, it in ipairs(Config.ITEM_LIST) do
+		w[it] = Config.ITEM_WEIGHTS_FRONT[it] * (1 - rf) + Config.ITEM_WEIGHTS_BACK[it] * rf
+		total += w[it]
+	end
+	local x = rng:NextNumber() * total
+	for _, it in ipairs(Config.ITEM_LIST) do
+		x -= w[it]
+		if x <= 0 then
+			return it
+		end
+	end
+	return "nitro"
+end
+
+local function spawnHazard(kind, x, y, h)
+	hazardId += 1
+	local hz = { id = hazardId, kind = kind, x = x, y = y, h = h, untilT = now() + (if kind == "oil" then 25 else 45) }
+	hazards[hazardId] = hz
+	broadcast({ t = "hazard", add = { id = hz.id, kind = kind, x = x, y = y, h = h } })
+end
+
+local function removeHazard(id)
+	if hazards[id] then
+		hazards[id] = nil
+		broadcast({ t = "hazard", remove = id })
+	end
+end
+
+local function hitRacer(r, kind)
+	if not r or r.left then
+		return
+	end
+	if r.bot then
+		local c = r.car
+		local t = if kind == "oil" then 1.0 else 1.5
+		if CarPhysics.spinOut(c, t) and kind ~= "oil" then
+			c.air = true
+			c.vh = 110
+		end
+	else
+		RaceEvent:FireClient(r.player, { t = "hit", kind = kind })
+	end
+end
+
+-- voiture juste devant (cible du missile)
+local function missileTarget(r)
+	local order = rankOrder()
+	for i, o in ipairs(order) do
+		if o == r then
+			return order[i - 1]
+		end
+	end
+	return nil
+end
+
+local function fireMissile(r)
+	local target = missileTarget(r)
+	if not target then
+		return
+	end
+	local a, b = r.car, target.car
+	local dist = math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+	local dur = math.clamp(dist / 1500, 0.45, 2.5)
+	broadcast({ t = "missile", from = r.slot, to = target.slot, dur = dur })
+	task.delay(dur, function()
+		if state == "race" then
+			hitRacer(target, "missile")
+		end
+	end)
+end
+
+-- utilisation d'un bonus (bot ou joueur) ; pos = position déclarée par le joueur
+local function useItem(r, item, pos)
+	local c = r.car
+	if item == "nitro" then
+		c.nitro = 1
+	elseif item == "boost" then
+		c.boostT = math.max(c.boostT or 0, 1.6)
+	elseif item == "shield" then
+		c.shieldT = 8
+	elseif item == "oil" or item == "mine" then
+		local x, y, h, a = c.x, c.y, c.h, c.angle
+		if pos then
+			x, y, h, a = pos.x, pos.y, pos.h, pos.a
+		end
+		spawnHazard(item, x - math.cos(a) * 45, y - math.sin(a) * 45, h)
+	elseif item == "missile" then
+		fireMissile(r)
+	end
+	if r.bot then
+		broadcast({ t = "used", slot = r.slot, item = item })
+	end
+end
+
+-- ------------------------------------------------------------------ rochers
+local function smashRock(id)
+	if rocksDown[id] == "sent" then
+		return
+	end
+	rocksDown[id] = "sent"
+	-- 4 gros débris projetés vers l'avant, sur la route : ils peuvent la bloquer
+	local rk = track.features.rocks[id]
+	local list = {}
+	if rk then
+		for k = 1, 4 do
+			local di = rk.i + math.floor(rng:NextNumber(2, 11))
+			local lat = math.clamp(rk.lat + rng:NextNumber(-70, 70), -track.half * 0.92, track.half * 0.92)
+			local x, y, h = track:pointAt(di % track.N, lat)
+			table.insert(list, { x = x, y = y, h = h, r = rng:NextNumber(6, 10), k = k })
+		end
+	end
+	debrisByRock[id] = list
+	rebuildDebris()
+	broadcast({ t = "rock", id = id, down = true, debris = list })
+	local race = setupMsg
+	task.delay(ROCK_RESPAWN, function()
+		if setupMsg == race and rocksDown[id] then
+			rocksDown[id] = nil
+			debrisByRock[id] = nil
+			rebuildDebris()
+			broadcast({ t = "rock", id = id, down = false })
+		end
+	end)
+end
+
+-- ------------------------------------------------------------------ bots
+local function botPickups(r)
+	local c = r.car
+	if c.item ~= "" or c.itemRoll > 0 then
+		return
+	end
+	for ri, row in ipairs(track.features.items) do
+		local ds = (c.s - row.i * SP + track.L / 2) % track.L - track.L / 2
+		if math.abs(ds) < 22 and r.rowLap[ri] ~= c.lap then
+			for _, lat in ipairs(row.lats) do
+				if math.abs(c.lat - lat) < 26 then
+					r.rowLap[ri] = c.lap
+					c.itemRoll = 1.6
+					r.pending = pickItem(r)
+					return
+				end
+			end
+		end
+	end
+end
+
+local function botHazards(r)
+	local c = r.car
+	for id, hz in pairs(hazards) do
+		local dx, dy = hz.x - c.x, hz.y - c.y
+		if dx * dx + dy * dy < 30 * 30 and math.abs(hz.h - c.h) < 25 and (r.hazCd or 0) <= 0 then
+			r.hazCd = 1.2
+			hitRacer(r, hz.kind)
+			if hz.kind == "oil" then
+				c.slickT = 1.2
+			else
+				removeHazard(id)
+			end
+		end
+	end
+end
+
+local function stepBots(dt)
+	local cars = carList()
+	local ref = -math.huge
+	for _, r in pairs(racers) do
+		if not r.bot and not r.left then
+			ref = math.max(ref, progressOf(r))
+		end
+	end
+	if ref == -math.huge then
+		ref = nil
+	end
+	local ctx = {
+		cars = cars,
+		hazards = {},
+		refProgress = ref,
+		state = state,
+		useItem = function(c)
+			local it = c.item
+			c.item = ""
+			useItem(c.racer, it)
+		end,
+		missileTarget = function(c)
+			return missileTarget(c.racer)
+		end,
+	}
+	for _, hz in pairs(hazards) do
+		table.insert(ctx.hazards, hz)
+	end
+	for _, rk in ipairs(track.features.rocks) do
+		if not rocksDown[rk.id] then
+			table.insert(ctx.hazards, rk)
+		end
+	end
+	for _, db in ipairs(debrisList) do
+		table.insert(ctx.hazards, db)
+	end
+	local pctx = {
+		time = raceTime(),
+		laps = Config.LAPS,
+		others = cars,
+		rocksDown = rocksDown,
+		debris = debrisList,
+		emit = function(name, data)
+			if name == "smash" then
+				smashRock(data)
+			end
+		end,
+	}
+	for _, r in pairs(racers) do
+		if r.bot then
+			local c = r.car
+			if state == "race" then
+				r.hazCd = math.max(0, (r.hazCd or 0) - dt)
+				if c.itemRoll > 0 then
+					c.itemRoll -= dt
+					if c.itemRoll <= 0 then
+						c.item = r.pending or "nitro"
+						c.itemT = 0
+					end
+				end
+				local inp = AI.input(c, dt, track, ctx)
+				CarPhysics.step(c, inp, dt, track, pctx)
+				botPickups(r)
+				botHazards(r)
+				if c.finished and not r.place then
+					markFinished(r)
+				end
+			end
+		end
+	end
+	-- chocs : bots entre eux (deux côtés), bots poussés par les joueurs (un côté)
+	for _, a in pairs(racers) do
+		if a.bot and not a.left then
+			for _, b in pairs(racers) do
+				if b ~= a and not b.left then
+					if b.bot then
+						if a.slot < b.slot then
+							CarPhysics.collide(a.car, b.car, false)
+						end
+					elseif b.hasState then
+						CarPhysics.collide(a.car, b.car, true)
+					end
+				end
+			end
+		end
+	end
+end
+
+-- ------------------------------------------------------------------ réseau
+local syncAcc = 0
+local function sendSync()
+	local list = {}
+	for _, r in pairs(racers) do
+		if not r.left and (r.bot or r.raw) then
+			table.insert(list, r)
+		end
+	end
+	local b = buffer.create(#list * REC)
+	for k, r in ipairs(list) do
+		local off = (k - 1) * REC
+		if r.bot then
+			CarPhysics.write(b, off, r.car, r.slot)
+		else
+			buffer.copy(b, off, r.raw, 0, REC)
+		end
+	end
+	CarSync:FireAllClients(b)
+end
+
+PlayerState.OnServerEvent:Connect(function(player, b)
+	local r = bySlotPlayer[player]
+	if not r or typeof(b) ~= "buffer" or buffer.len(b) ~= REC then
+		return
+	end
+	local slot = buffer.readu8(b, 0)
+	if slot ~= r.slot then
+		return
+	end
+	local c = r.car
+	local _, st = CarPhysics.read(b, 0, {})
+	-- garde-fou simple : vitesse plausible
+	if math.abs(st.vf) > 2000 or st.x ~= st.x then
+		return
+	end
+	c.x, c.y, c.h, c.angle = st.x, st.y, st.h, st.angle
+	c.vx, c.vy, c.vf = st.vx, st.vy, st.vf
+	c.idx = math.clamp(st.idx, 0, track.N - 1)
+	c.lap = st.lap
+	c.s = c.idx * SP
+	r.raw = b
+	r.hasState = true
+end)
+
+RaceEvent.OnServerEvent:Connect(function(player, msg)
+	if typeof(msg) ~= "table" then
+		return
+	end
+	if msg.t == "hello" then
+		local m = stateMsgFor()
+		if m then
+			RaceEvent:FireClient(player, m)
+		end
+		for _, hz in pairs(hazards) do
+			RaceEvent:FireClient(player, { t = "hazard", add = { id = hz.id, kind = hz.kind, x = hz.x, y = hz.y, h = hz.h } })
+		end
+		for id in pairs(rocksDown) do
+			RaceEvent:FireClient(player, { t = "rock", id = id, down = true, debris = debrisByRock[id] })
+		end
+	elseif msg.t == "car" then
+		local i = tonumber(msg.car)
+		if i and Config.CARS[i] and Progression.owns(player, i) then
+			player:SetAttribute("Car", math.floor(i))
+		end
+	elseif msg.t == "buyCar" or msg.t == "buyCrate" or msg.t == "openCrate" or msg.t == "paint" or msg.t == "profile" then
+		Progression.handle(player, msg)
+	elseif msg.t == "finish" then
+		local r = bySlotPlayer[player]
+		if r and state == "race" and r.car.lap >= Config.LAPS - 1 then
+			markFinished(r)
+		end
+	elseif msg.t == "item" then
+		local r = bySlotPlayer[player]
+		local it = msg.item
+		if r and state == "race" and (it == "oil" or it == "mine" or it == "missile") then
+			local c = r.car
+			local pos = nil
+			if typeof(msg.x) == "number" and typeof(msg.y) == "number" then
+				local dx, dy = msg.x - c.x, msg.y - c.y
+				if dx * dx + dy * dy < 300 * 300 then
+					pos = { x = msg.x, y = msg.y, h = c.h, a = c.angle }
+				end
+			end
+			useItem(r, it, pos)
+		end
+	elseif msg.t == "smash" then
+		local r = bySlotPlayer[player]
+		local rk = track and track.features.rocks[tonumber(msg.id) or 0]
+		if r and rk and state == "race" and rk.id == msg.id then
+			local dx, dy = r.car.x - rk.x, r.car.y - rk.y
+			if dx * dx + dy * dy < 250 * 250 then
+				smashRock(rk.id)
+			end
+		end
+	elseif msg.t == "hazardHit" then
+		local hz = hazards[msg.id]
+		if hz and hz.kind == "mine" then
+			removeHazard(msg.id)
+		end
+	end
+end)
+
+Players.PlayerRemoving:Connect(function(player)
+	local r = bySlotPlayer[player]
+	if r then
+		r.left = true
+		bySlotPlayer[player] = nil
+		broadcast({ t = "leave", slot = r.slot })
+	end
+end)
+
+-- ------------------------------------------------------------------ déroulement
+local function activePlayers()
+	local n = 0
+	for _, r in pairs(racers) do
+		if not r.bot and not r.left then
+			n += 1
+		end
+	end
+	return n
+end
+
+local function setupRace()
+	track = Track.new(trackIndex)
+	racers = {}
+	bySlotPlayer = {}
+	hazards = {}
+	rocksDown = {}
+	debrisByRock = {}
+	debrisList = {}
+	finishCount = 0
+	firstPlayerFinish = nil
+	firstFinish = nil
+	local players = Players:GetPlayers()
+	for i = #players, 2, -1 do
+		local j = rng:NextInteger(1, i)
+		players[i], players[j] = players[j], players[i]
+	end
+	local total = math.max(Config.MAX_RACERS, #players)
+	-- les joueurs partent derrière les bots (comme dans la version Godot)
+	local nb = total - #players
+	local slots = {}
+	for s = 0, total - 1 do
+		table.insert(slots, s)
+	end
+	local list = {}
+	for k = 1, nb do
+		local car = rng:NextInteger(1, #Config.CARS)
+		local r = { slot = slots[k], bot = true, name = Config.BOT_NAMES[(k - 1) % #Config.BOT_NAMES + 1], carIndex = car, color = Config.BOT_COLORS[(k - 1) % #Config.BOT_COLORS + 1], rowLap = {} }
+		r.car = CarPhysics.new(car, r.slot, track, { name = r.name, skill = Config.BOT_SKILL * rng:NextNumber(0.96, 1.03), rng = rng })
+		table.insert(list, r)
+	end
+	for k, p in ipairs(players) do
+		local car = p:GetAttribute("Car") or 2
+		if not Config.CARS[car] or not Progression.owns(p, car) then
+			car = 2
+		end
+		local r = { slot = slots[nb + k], bot = false, player = p, name = p.DisplayName, carIndex = car, color = Progression.paintColor(p, car), userId = p.UserId }
+		r.car = CarPhysics.new(car, r.slot, track, { name = r.name, isPlayer = true })
+		bySlotPlayer[p] = r
+		table.insert(list, r)
+	end
+	local desc = {}
+	for _, r in ipairs(list) do
+		racers[r.slot] = r
+		r.car.racer = r
+		table.insert(desc, { slot = r.slot, name = r.name, car = r.carIndex, color = r.color, bot = r.bot, userId = r.userId })
+	end
+	startAt = now() + 2.5 + Config.COUNTDOWN
+	setupMsg = { t = "setup", track = trackIndex, laps = Config.LAPS, racers = desc, startAt = startAt }
+	broadcast(setupMsg)
+end
+
+local function results()
+	local list = {}
+	local order = rankOrder()
+	for i, r in ipairs(order) do
+		local gain = nil
+		if not r.bot and r.player and r.player.Parent then
+			gain = Progression.raceResult(r.player, i, #order, r.place ~= nil)
+		end
+		table.insert(list, {
+			gain = gain,
+			slot = r.slot,
+			name = r.name,
+			bot = r.bot,
+			place = i,
+			time = r.finishTime,
+			best = if r.car.bestLap > 0 then r.car.bestLap else nil,
+		})
+	end
+	return list
+end
+
+RunService.Heartbeat:Connect(function(dt)
+	if state ~= "grid" and state ~= "race" then
+		return
+	end
+	if state == "race" then
+		local left = math.min(dt, 0.1)
+		while left > 0 do
+			local h = math.min(left, 1 / 60)
+			stepBots(h)
+			left -= h
+		end
+		for id, hz in pairs(hazards) do
+			if now() > hz.untilT then
+				removeHazard(id)
+			end
+		end
+	end
+	syncAcc += dt
+	if syncAcc >= 0.05 then
+		syncAcc = 0
+		sendSync()
+	end
+end)
+
+-- ------------------------------------------------------------------ boucle principale
+Progression.start()
+MapBuilder.setupLook()
+MapBuilder.applyLighting(Config.TRACK_LIGHT[trackIndex])
+
+while true do
+	-- salle d'attente
+	state = "lobby"
+	setupMsg = nil
+	while #Players:GetPlayers() == 0 do
+		task.wait(1)
+	end
+	lobbyEndsAt = now() + Config.LOBBY_TIME
+	broadcast(stateMsgFor())
+	task.wait(Config.LOBBY_TIME)
+	if #Players:GetPlayers() == 0 then
+		continue
+	end
+
+	-- circuit suivant (construit s'il manque dans la place)
+	trackIndex = Config.ROTATION[rotation]
+	rotation = rotation % #Config.ROTATION + 1
+	if not MapBuilder.isBuilt(trackIndex) then
+		state = "building"
+		broadcast(stateMsgFor())
+		MapBuilder.build(trackIndex)
+	end
+	MapBuilder.applyLighting(Config.TRACK_LIGHT[trackIndex])
+
+	-- grille et compte à rebours
+	state = "grid"
+	setupRace()
+	task.wait(math.max(0, startAt - now()))
+	state = "race"
+	broadcast({ t = "go", startAt = startAt })
+
+	-- course
+	local limit = now() + 15 * 60
+	while true do
+		task.wait(0.25)
+		if activePlayers() == 0 then
+			break
+		end
+		local allDone = true
+		for _, r in pairs(racers) do
+			if not r.bot and not r.left and not r.place then
+				allDone = false
+			end
+		end
+		if allDone or now() > limit then
+			break
+		end
+		if firstPlayerFinish and now() - firstPlayerFinish > Config.FINISH_WAIT then
+			break
+		end
+		if firstFinish and now() - firstFinish > Config.FINISH_WAIT_ANY then
+			break
+		end
+	end
+
+	-- résultats
+	state = "results"
+	broadcast({ t = "results", list = results(), next = Config.ROTATION[rotation] })
+	task.wait(Config.RESULTS_TIME)
+	racers = {}
+	bySlotPlayer = {}
+	hazards = {}
+end
+]]></ProtectedString></Properties></Item>
+</Item>
+</roblox>
